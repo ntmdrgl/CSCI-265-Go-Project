@@ -37,7 +37,7 @@ source .venv/bin/activate
 
 ### 3. Install requirements
 
-*Must be done in this order, as some packages may depend on torch. Also note that Torch is pinned to a specific CUDA build - 12.8*
+*Must be done in this order, as some packages may depend on torch.*
 
 ```bash
 pip install -r requirements-torch.txt
