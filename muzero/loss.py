@@ -22,7 +22,8 @@ def muzero_loss(
     Policies have shape (B, 82) or (B, K+1, 82), with the root first.
     Values match the batch/step dimensions, optionally ending in a size-1 axis.
     Targets are MCTS probabilities and player-to-move final outcomes; use
-    all-zero policy and value targets for states past the game end.
+    all-zero policy targets past the game end. Value targets retain the final
+    outcome, alternating perspective each ply, since Go has no reward head.
 
     Recurrent loss gradients are scaled by 1/K. During unrolling, also apply
     scale_gradient(h, 0.5) before feeding each recurrent state into dynamics.

@@ -36,8 +36,13 @@ def ucb_score(parent, child, pb_c_init=1.25, pb_c_base=19652):
     return value_score + pb_c * child.prior
 
 
-def select_child(node):
-    return max(node.children.items(), key=lambda item: (ucb_score(node, item[1]), item[0]))
+def select_child(node, rng=None):
+    rng = rng if rng is not None else random
+    scores = [(action, child, ucb_score(node, child))
+              for action, child in node.children.items()]
+    maximum = max(score for _, _, score in scores)
+    return rng.choice([(action, child) for action, child, score in scores
+                       if score == maximum])
 
 
 def add_exploration_noise(root, rng, alpha=0.03, fraction=0.25):
@@ -49,21 +54,28 @@ def add_exploration_noise(root, rng, alpha=0.03, fraction=0.25):
 
 
 def select_action(root, temperature, rng):
-    if temperature == 0:
-        return max(root.children, key=lambda action: root.children[action].visit_count)
-    actions = list(root.children)
+    if temperature < 0:
+        raise ValueError("temperature must be nonnegative")
+    if not root.children:
+        raise ValueError("Cannot select an action without children")
     maximum = max(child.visit_count for child in root.children.values())
+    if maximum == 0:
+        raise ValueError("Cannot select an action before running simulations")
+    if temperature == 0:
+        return rng.choice([action for action, child in root.children.items()
+                           if child.visit_count == maximum])
+    actions = list(root.children)
     weights = [(root.children[a].visit_count / maximum) ** (1 / temperature)
                for a in actions]
     return rng.choices(actions, weights=weights)[0]
 
 
-def selection(root, state, on_selection=None):
+def selection(root, state, on_selection=None, rng=None):
     """Follow PUCT scores to a leaf, using OpenSpiel for exact transitions."""
     node = root
     path = [node]
     while node.expanded():
-        action, child = select_child(node)
+        action, child = select_child(node, rng)
         if on_selection is not None:
             on_selection(node, action, child)
         node = child
@@ -98,7 +110,7 @@ def backpropagation(path, returns):
 def run_mcts(root, state, simulations, rng, on_iteration=None, on_selection=None):
     for iteration in range(1, simulations + 1):
         position = state.clone()
-        path = selection(root, position, on_selection)
+        path = selection(root, position, on_selection, rng)
         if not position.is_terminal():
             expansion(path[-1], position, rng)
         returns = simulation(position, rng)

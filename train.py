@@ -62,13 +62,19 @@ def select_child(node, rng):
 @torch.no_grad()
 def search(networks, states, simulations, device, rng, explore=True):
     """Mask real legal moves at the root; imagine deeper states using dynamics."""
+    if not states:
+        raise ValueError("states must contain a nonterminal root state")
+    if states[-1].is_terminal():
+        raise ValueError("Cannot search a terminal state")
+    if simulations < 1:
+        raise ValueError("simulations must be positive")
     observation = encode_observations(states, len(states) - 1).unsqueeze(0).to(device)
     hidden = networks["representation"](observation)
     logits, value = networks["prediction"](hidden)
     root = SearchNode(visit_count=1, value_sum=value.item())
     expand_node(root, hidden, logits, states[-1].legal_actions())
     if explore:
-        add_exploration_noise(root, rng, alpha=0.15)
+        add_exploration_noise(root, rng, alpha=0.13)
 
     for _ in range(simulations):
         node = root
@@ -84,7 +90,8 @@ def search(networks, states, simulations, device, rng, explore=True):
         logits, value = networks["prediction"](hidden)
         expand_node(node, hidden, logits, list(range(82)))
 
-        # Alternate perspective at each ply. Go search has no reward head.
+        # Alternate perspective at each ply. With no reward head, replay must
+        # preserve the outcome in terminal/absorbing value targets as well.
         value = value.item()
         for node in reversed(path):
             node.value_sum += value
@@ -271,7 +278,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--updates-per-game", type=int, default=5)
     parser.add_argument("--unroll-steps", type=int, default=5)
-    parser.add_argument("--simulations", type=int, default=64)
+    parser.add_argument("--simulations", type=int, default=128)
     parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--lr", type=float, default=0.01)

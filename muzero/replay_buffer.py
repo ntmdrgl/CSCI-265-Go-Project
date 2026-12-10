@@ -54,18 +54,23 @@ class ReplayBuffer:
         return random.randrange(len(game.actions))
 
     def make_target(self, game, position):
-        """Build root and future targets; terminal/absorbing targets stay zero."""
+        """Preserve final outcomes through terminal and absorbing Go states.
+
+        Search has no reward head and changes perspective at every ply, so
+        padded pass transitions must keep alternating the outcome's sign.
+        Terminal policies stay zero because no further real move is played.
+        """
         num_steps = self.num_unroll_steps + 1
         target_policy = torch.zeros(num_steps, 82)
         target_value = torch.zeros(num_steps)
 
+        player = game.states[position].current_player()
         for step in range(num_steps):
             index = position + step
-            if index >= len(game.actions):
-                break
-            player = game.states[index].current_player()
-            target_policy[step] = game.policies[index]
+            if index < len(game.actions):
+                target_policy[step] = game.policies[index]
             target_value[step] = game.returns[player]
+            player = 1 - player
 
         return target_policy, target_value
 
