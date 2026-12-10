@@ -76,7 +76,7 @@ class ReplayPersistenceTests(unittest.TestCase):
             self.assertTrue(root.is_relative_to(Path.cwd().resolve()))
             common = [
                 "--simulations", "1", "--blocks", "0", "--channels", "4",
-                "--batch-size", "2", "--self-play-games", "1", "--unroll-steps", "1",
+                "--batch-size", "2", "--self-play-games", "1", "--updates-per-iteration", "1", "--unroll-steps", "1",
                 "--device", "cpu", "--checkpoint-every", "1", "--checkpoints-dir", str(root),
             ]
             history = completed_game()

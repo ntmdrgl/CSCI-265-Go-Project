@@ -1,4 +1,4 @@
-"""Check independent batched trees and one optimizer update per game group."""
+"""Check independent batched trees and replay updates per game group."""
 
 import contextlib
 import io
@@ -98,15 +98,17 @@ class BatchedSelfPlayTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "19", "--warmup-games", "9"]):
                     train.main()
                 self.assertEqual([call.args[-1] for call in play.call_args_list], [8, 1, 8, 8, 3])
-                self.assertEqual(update.call_count, 3)
+                self.assertEqual(update.call_count, 12)
                 for call in update.call_args_list:
-                    self.assertEqual(call.args[2]["observations"].shape[0], 256)
+                    self.assertEqual(call.args[2]["observations"].shape[0], 128)
+                self.assertEqual(len({id(call.args[2]) for call in update.call_args_list}), 12)
             first_run = next(root.iterdir())
             self.assertEqual(sorted(p.name for p in first_run.glob("game_*.pt")),
                              ["game_000016.pt", "game_000019.pt"])
             checkpoint = torch.load(first_run / "game_000019.pt", weights_only=True)
             self.assertEqual(checkpoint["games_played"], 19)
-            self.assertEqual(checkpoint["training_steps"], 3)
+            self.assertEqual(checkpoint["training_steps"], 12)
+            self.assertEqual(checkpoint["config"]["updates_per_iteration"], 4)
             self.assertEqual(checkpoint["config"]["self_play_games"], 8)
             self.assertNotIn("updates_per_game", checkpoint["config"])
             self.assertEqual(len(torch.load(first_run / "replay_latest.pt", weights_only=True)["games"]), 28)
@@ -114,16 +116,17 @@ class BatchedSelfPlayTests(unittest.TestCase):
             self.assertIn("eta=", log.getvalue())
             reports = [json.loads(line) for line in (first_run / "diagnostics.jsonl").read_text().splitlines()]
             self.assertEqual([report["games_played"] for report in reports], [0, 16, 19])
-            self.assertEqual([report["training_steps"] for report in reports], [0, 2, 3])
+            self.assertEqual([report["training_steps"] for report in reports], [0, 8, 12])
 
             with contextlib.redirect_stdout(io.StringIO()), patch("train.play_games", side_effect=generate) as play:
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "21", "--warmup-games", "9",
-                                                "--resume", str(first_run / "game_000019.pt")]):
+                                                "--resume", str(first_run / "game_000019.pt"),
+                                                "--updates-per-iteration", "2"]):
                     train.main()
                 self.assertEqual([call.args[-1] for call in play.call_args_list], [2])
             second_run = next(path for path in root.iterdir() if path != first_run)
             resumed = torch.load(second_run / "game_000021.pt", weights_only=True)
-            self.assertEqual(resumed["training_steps"], 4)
+            self.assertEqual(resumed["training_steps"], 14)
             self.assertEqual(resumed["games_played"], 21)
             config = json.loads((second_run / "config.json").read_text())
             self.assertEqual(config["starting_replay_games"], 28)

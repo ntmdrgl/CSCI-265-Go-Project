@@ -287,7 +287,7 @@ def train(args):
             "weight_decay": 0,
         },
         "loss": {"l2_weight_decay": 1e-4, "hidden_state_gradient_scale": 0.5},
-        "training": {"updates_per_iteration": 1, "self_play_games": args.self_play_games},
+        "training": {"updates_per_iteration": args.updates_per_iteration, "self_play_games": args.self_play_games},
         "search": {
             "pb_c_base": 19652,
             "pb_c_init": 1.25,
@@ -340,9 +340,12 @@ def train(args):
             buffer.save_game(history)
         games_played += count
 
-        # One large replay batch and one optimizer step per group of games.
-        training_loss = train_step(networks, optimizer, buffer.sample_batch(), device)
-        training_steps += 1
+        # Sample a fresh replay batch for each optimizer step.
+        losses = []
+        for _ in range(args.updates_per_iteration):
+            losses.append(train_step(networks, optimizer, buffer.sample_batch(), device))
+            training_steps += 1
+        training_loss = sum(losses) / len(losses)
 
         elapsed = time.perf_counter() - started
         training_seconds += elapsed
@@ -376,9 +379,11 @@ def main():
     parser.add_argument("--games", type=int, default=1000, help="Total training games, excluding warm-up")
     parser.add_argument("--warmup-games", type=int, default=64)
     parser.add_argument("--capacity", type=int, default=250)
-    parser.add_argument("--batch-size", type=int, default=256, help="Replay segments per training update")
+    parser.add_argument("--batch-size", type=int, default=128, help="Replay segments per training update")
+    parser.add_argument("--updates-per-iteration", type=int, default=4,
+                        help="Fresh replay batches to train after each self-play group")
     parser.add_argument("--self-play-games", type=int, default=8,
-                        help="Concurrent self-play games before each training update")
+                        help="Concurrent self-play games per training iteration")
     parser.add_argument("--unroll-steps", type=int, default=5)
     parser.add_argument("--simulations", type=int, default=256)
     parser.add_argument("--blocks", type=int, default=4)
@@ -395,7 +400,7 @@ def main():
                         help="Replay roots per diagnostic report, plus six fixed probes; 0 disables")
 
     args = parser.parse_args()
-    for name in ("capacity", "batch_size", "self_play_games", "simulations", "channels"):
+    for name in ("capacity", "batch_size", "updates_per_iteration", "self_play_games", "simulations", "channels"):
         if getattr(args, name) < 1:
             parser.error(f"{name.replace('_', '-')} must be positive")
     for name in ("games", "warmup_games", "unroll_steps", "blocks", "checkpoint_every", "diagnostic_samples"):

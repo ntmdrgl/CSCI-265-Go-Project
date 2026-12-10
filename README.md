@@ -47,19 +47,22 @@ pip install -r requirements.txt
 ### Batched self-play training
 
 ```powershell
-python train.py --games 1000 --self-play-games 8 --batch-size 256
+python train.py --games 1000 --self-play-games 8 --updates-per-iteration 4 --batch-size 128
 ```
 
 These are the defaults: play eight concurrent games with frozen weights and
 batched neural-network inference, add the completed games to replay, then
-perform one training update on 256 sampled trajectory segments. Each game
+perform four training updates, each on a fresh batch of 128 sampled trajectory
+segments. The logged and checkpointed loss is the mean across these updates. Each game
 has its own MCTS tree and random stream, and receives `--simulations` searches
 per move. Finished games leave the inference batch while the others continue.
 Warm-up also uses batched self-play, without training updates.
 
 `--games` counts individual training games, excluding warm-up. The final group
-may contain fewer than eight games and still triggers one update. For example,
-1,000 games produce 125 updates. There is no `--updates-per-game` option.
+may contain fewer than eight games and still triggers the configured updates.
+For example, 1,000 games produce 125 iterations and 500 optimizer updates.
+Use `--updates-per-iteration` to change the update count; there is no
+`--updates-per-game` option.
 Logs report each group's game range, move counts, outcomes, loss, elapsed time,
 cumulative time, and ETA. Checkpoints save at the group boundary after crossing
 `--checkpoint-every` games and at completion, using the actual game count in
