@@ -267,7 +267,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--games", type=int, default=1000, help="Total training games, excluding warm-up")
     parser.add_argument("--warmup-games", type=int, default=20)
-    parser.add_argument("--capacity", type=int, default=500)
+    parser.add_argument("--capacity", type=int, default=5000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--updates-per-game", type=int, default=5)
     parser.add_argument("--unroll-steps", type=int, default=5)
