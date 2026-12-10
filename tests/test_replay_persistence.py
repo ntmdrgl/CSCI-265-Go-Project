@@ -76,12 +76,12 @@ class ReplayPersistenceTests(unittest.TestCase):
             self.assertTrue(root.is_relative_to(Path.cwd().resolve()))
             common = [
                 "--simulations", "1", "--blocks", "0", "--channels", "4",
-                "--batch-size", "2", "--updates-per-game", "1", "--unroll-steps", "1",
+                "--batch-size", "2", "--self-play-games", "1", "--unroll-steps", "1",
                 "--device", "cpu", "--checkpoint-every", "1", "--checkpoints-dir", str(root),
             ]
             history = completed_game()
             with contextlib.redirect_stdout(io.StringIO()), patch(
-                "train.play_game", return_value=history
+                "train.play_games", return_value=[history]
             ) as play:
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "2", "--warmup-games", "1", "--capacity", "2"]):
                     train.main()
@@ -93,7 +93,7 @@ class ReplayPersistenceTests(unittest.TestCase):
             self.assertEqual(len(list(first_run.glob("game_*.pt"))), 2)
 
             with contextlib.redirect_stdout(io.StringIO()), patch(
-                "train.play_game", return_value=history
+                "train.play_games", return_value=[history]
             ) as play:
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "3", "--warmup-games", "5", "--capacity", "3",
                                                 "--resume", str(first_run / "game_000002.pt")]):
@@ -114,7 +114,7 @@ class ReplayPersistenceTests(unittest.TestCase):
             legacy.mkdir()
             torch.save(checkpoint, legacy / "game_000003.pt")
             with contextlib.redirect_stdout(io.StringIO()), patch(
-                "train.play_game", return_value=history
+                "train.play_games", return_value=[history]
             ) as play:
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "4", "--warmup-games", "1", "--capacity", "2",
                                                 "--resume", str(legacy / "game_000003.pt")]):

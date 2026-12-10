@@ -55,7 +55,7 @@ def encode_action(action):
 
 
 if __name__ == "__main__":
-    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.0})
     state = game.new_initial_state()
     history = [state.clone()]
 

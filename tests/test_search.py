@@ -1,14 +1,39 @@
 """Regression checks for Go search and reward-free terminal targets."""
 
+import math
 import random
 import unittest
 from types import SimpleNamespace
 
 import torch
+import pyspiel
 
 from mcts.mcts import Node, mcts, select_action, select_child
 from muzero.replay_buffer import ReplayBuffer
-from train import search
+from train import SearchNode, search, select_child as select_neural_child
+
+
+def pass_biased_networks(pass_wins=False):
+    """A 99% pass prior, with consistent values revealing whether pass wins.
+
+    The first action determines the outcome; subsequent values alternate sign.
+    This isolates exploration and backup behavior from neural-network training.
+    """
+    def representation(observation):
+        return observation.new_zeros(1, 1, 1, 1)
+
+    def dynamics(hidden, action):
+        pass_outcome = 0.99 if pass_wins else -0.99
+        is_pass = action.flatten(1).sum(dim=1) == 0
+        child_value = torch.where(is_pass, -pass_outcome, pass_outcome).reshape(-1, 1, 1, 1)
+        return torch.where(hidden == 0, child_value, -hidden)
+
+    def prediction(hidden):
+        logits = hidden.new_full((hidden.shape[0], 82), math.log(0.01 / 81))
+        logits[:, 81] = math.log(0.99)
+        return logits, hidden.flatten(1)
+
+    return {"representation": representation, "dynamics": dynamics, "prediction": prediction}
 
 
 class OneMoveGame:
@@ -41,6 +66,46 @@ class OneMoveGame:
 
 
 class SearchTests(unittest.TestCase):
+    def test_neural_selection_explores_beyond_losing_pass(self):
+        root = SearchNode(visit_count=65)
+        root.children = {a: SearchNode(prior=0.08 / 81) for a in range(81)}
+        # Positive child value means passing is losing for the parent.
+        root.children[81] = SearchNode(prior=0.92, visit_count=64, value_sum=64 * 0.99)
+        action, _ = select_neural_child(root, random.Random(0))
+        self.assertNotEqual(action, 81)
+
+    def test_rollout_selection_explores_beyond_losing_pass(self):
+        root = Node(0, visit_count=65)
+        root.children = {a: Node(0, prior=0.08 / 81) for a in range(81)}
+        # Rollout nodes already store value from the move-maker's perspective.
+        root.children[81] = Node(0, prior=0.92, visit_count=64, value_sum=64 * -0.99)
+        action, _ = select_child(root, random.Random(0))
+        self.assertNotEqual(action, 81)
+
+    def test_search_overcomes_pass_prior_when_values_favor_stones(self):
+        game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+        for explore in (False, True):
+            for seed in (0, 1, 2):
+                with self.subTest(explore=explore, seed=seed):
+                    action, policy = search(
+                        pass_biased_networks(), [game.new_initial_state()], 64,
+                        "cpu", random.Random(seed), explore=explore,
+                    )
+                    self.assertGreater(policy[:81].sum().item(), 0.5)
+                    self.assertGreater(policy[:81].count_nonzero().item(), 0)
+                    if not explore:
+                        self.assertNotEqual(action, 81)
+                    self.assertAlmostEqual(policy.sum().item(), 1)
+
+    def test_search_can_still_choose_winning_pass(self):
+        game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+        action, policy = search(
+            pass_biased_networks(pass_wins=True), [game.new_initial_state()], 64,
+            "cpu", random.Random(0), explore=False,
+        )
+        self.assertEqual(action, 81)
+        self.assertGreater(policy[81].item(), 0.5)
+
     def test_zero_temperature_samples_only_maximum_visit_ties(self):
         root = Node(0)
         root.children = {0: Node(0, visit_count=5),

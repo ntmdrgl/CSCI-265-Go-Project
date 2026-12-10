@@ -72,6 +72,7 @@ class ReplayBuffer:
         """Rebuild states using the same game rules, retaining the newest games.
 
         The current buffer's capacity, batch size, and unroll length are kept.
+        Outcomes are recomputed, so changing komi does not retain stale labels.
         Return the training game number associated with the saved snapshot.
         """
         snapshot = torch.load(path, map_location="cpu", weights_only=True)
@@ -83,7 +84,7 @@ class ReplayBuffer:
                 state.apply_action(action)
                 states.append(state.clone())
             self.games.append(GameHistory(
-                states, saved["actions"], list(saved["policies"].unbind()), saved["returns"]
+                states, saved["actions"], list(saved["policies"].unbind()), state.returns()
             ))
         return snapshot["games_played"]
 

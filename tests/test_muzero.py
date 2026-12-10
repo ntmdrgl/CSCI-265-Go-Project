@@ -1,6 +1,7 @@
 """End-to-end regression checks; run with python -m unittest discover -s tests."""
 
 import argparse
+import math
 import random
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from models.muzero import (DynamicsNetwork, PredictionNetwork,
 from muzero.encoding import encode_action, encode_board, encode_observations, encode_turn
 from muzero.loss import muzero_loss
 from muzero.replay_buffer import GameHistory, ReplayBuffer
-from train import save_checkpoint, search, train_step
+from train import cached_action_planes, play_game, save_checkpoint, search, train_step
 
 
 def small_networks():
@@ -74,6 +75,29 @@ class MuZeroTests(unittest.TestCase):
             self.assertLessEqual(scaled.max().item(), 1)
             scaled.square().mean().backward()
             self.assertTrue(torch.isfinite(x.grad).all())
+
+    def test_cached_action_planes_match_encoding(self):
+        planes = cached_action_planes(torch.device('cpu'))
+        self.assertEqual(tuple(planes.shape), (82, 1, 9, 9))
+        self.assertEqual(planes.data_ptr(), cached_action_planes(torch.device('cpu')).data_ptr())
+        for action in range(82):
+            self.assertTrue(torch.equal(planes[action], encode_action(action)))
+
+    def test_inference_self_play_can_feed_training(self):
+        networks = small_networks()
+        with torch.no_grad():
+            for parameter in networks.parameters():
+                parameter.zero_()
+            networks['prediction'].policy_head[-1].bias[81] = 100
+        history = play_game(networks, self.game, 2, 'cpu', random.Random(0))
+        self.assertTrue(history.states[-1].is_terminal())
+        self.assertTrue(history.policies[0].is_inference())
+        buffer = ReplayBuffer(2, 2, num_unroll_steps=2)
+        buffer.save_game(history)
+        self.assertFalse(buffer.games[0].policies[0].is_inference())
+        optimizer = torch.optim.SGD(networks.parameters(), lr=.01)
+        loss = train_step(networks, optimizer, buffer.sample_batch(), 'cpu')
+        self.assertTrue(math.isfinite(loss))
 
     def test_network_shapes_and_bounds(self):
         networks = small_networks()

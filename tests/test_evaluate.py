@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import random
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ import pyspiel
 
 from evaluate import estimate_elo, evaluate, play_match
 from models.muzero import DynamicsNetwork, PredictionNetwork, RepresentationNetwork
+from test_gnugo import fake_gnugo
 
 
 class EloTests(unittest.TestCase):
@@ -61,6 +63,7 @@ class TournamentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=".venv", prefix="elo-test-") as folder:
             root = Path(folder).resolve()
             self.assertTrue(root.is_relative_to(Path.cwd().resolve()))
+            self.enterContext(fake_gnugo(root))
             checkpoints = root / "checkpoints"
             checkpoints.mkdir()
             for games, channels in ((50, 4), (100, 6), (200, 8)):
@@ -85,6 +88,7 @@ class TournamentTests(unittest.TestCase):
             args = argparse.Namespace(
                 checkpoints=[str(checkpoints)], games_per_pair=4, simulations=2,
                 opening_moves=4, seed=7, device="cpu", output_dir=str(root / "results"),
+                komi=7.0, gnugo_executable=sys.executable, gnugo_level=10, gnugo_timeout=10,
             )
             with contextlib.redirect_stdout(io.StringIO()), patch(
                 "train.add_exploration_noise", side_effect=AssertionError("Evaluation added noise")
@@ -102,21 +106,32 @@ class TournamentTests(unittest.TestCase):
             self.assertIn("Random policy (0 Elo)", svg)
             with (output / "ratings.csv").open(newline="") as file:
                 ratings = list(csv.DictReader(file))
-            self.assertEqual(len(matches), 24)
-            self.assertEqual(len(ratings), 4)
+            self.assertEqual(len(matches), 40)
+            self.assertEqual(len(ratings), 5)
             for first, second in zip(matches[::2], matches[1::2]):
                 self.assertEqual((first["black"], first["white"]), (second["white"], second["black"]))
                 self.assertEqual(first["seed"], second["seed"])
                 self.assertEqual(first["opening_id"], second["opening_id"])
             for match in matches:
                 self.assertEqual(match["actions"][:4], openings[match["opening_id"]])
-                if "random" not in (match["black"], match["white"]):
+                state = pyspiel.load_game("go", {"board_size": 9, "komi": 7.0}).new_initial_state()
+                for action in match["actions"]:
+                    self.assertIn(action, state.legal_actions())
+                    state.apply_action(action)
+                self.assertTrue(state.is_terminal())
+                self.assertEqual(list(state.returns()), match["returns"])
+                if not {"random", "gnugo"}.intersection((match["black"], match["white"])):
                     self.assertEqual(match["actions"][-2:], [81, 81])
             for row in ratings:
-                self.assertEqual(int(row["games"]), 12)
+                self.assertEqual(int(row["games"]), 16)
                 if row["checkpoint"] == "random":
                     self.assertEqual(float(row["elo"]), 0)
                     self.assertEqual(row["policy"], "uniform_legal_including_pass")
+                    continue
+                if row["checkpoint"] == "gnugo":
+                    self.assertEqual(row["policy"], "gnugo_gtp")
+                    self.assertEqual(row["gnugo_level"], "10")
+                    self.assertTrue(math.isfinite(float(row["elo"])))
                     continue
                 digest = hashlib.sha256(Path(row["checkpoint"]).read_bytes()).hexdigest()
                 self.assertEqual(row["sha256"], digest)
@@ -125,14 +140,23 @@ class TournamentTests(unittest.TestCase):
             self.assertEqual(config["reference"], "random")
             self.assertFalse(config["root_noise"])
             self.assertEqual(config["temperature"], 0)
+            self.assertIn("GNU Go (level 10)", svg)
+            engine_info = json.loads((output / "gnugo.json").read_text())
+            self.assertEqual(engine_info["version"], "fake-gnugo-3.8")
+            self.assertEqual(engine_info["level"], 10)
+            self.assertEqual(engine_info["rules"]["scoring"], "AREA")
+            self.assertEqual(engine_info["executable_sha256"], hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
+            commands = (root / "commands.txt").read_text().splitlines()
+            self.assertIn("set_random_seed 7", commands)
+            self.assertIn("set_random_seed 8", commands)
 
-            # A single checkpoint can also be rated against the random reference.
+            # A single checkpoint still plays both references in both colors.
             args.checkpoints = [str(checkpoints / "game_000050.pt")]
             args.games_per_pair = 2
             with contextlib.redirect_stdout(io.StringIO()):
                 single_output = evaluate(args)
             single_matches = (single_output / "matches.jsonl").read_text().splitlines()
-            self.assertEqual(len(single_matches), 2)
+            self.assertEqual(len(single_matches), 6)
             self.assertNotEqual(single_output, output)
             self.assertEqual(single_output.parent, output.parent)
 

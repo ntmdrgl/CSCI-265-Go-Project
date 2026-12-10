@@ -1,4 +1,4 @@
-"""Single-process MuZero training for 9x9 Go.
+"""MuZero training for 9x9 Go with batched self-play inference.
 
 Example: python train.py --games 1000
 Resume:  python train.py --games 2000 --resume checkpoints/RUN/game_001000.pt
@@ -11,14 +11,15 @@ import random
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
-import pyspiel
 import torch
 
 from mcts.mcts import add_exploration_noise, select_action
 from models.muzero import DynamicsNetwork, PredictionNetwork, RepresentationNetwork
 from muzero.encoding import encode_action, encode_observations
+from muzero.game import DEFAULT_KOMI, load_go_game
 from muzero.loss import muzero_loss, scale_gradient
 from muzero.replay_buffer import GameHistory, ReplayBuffer
 
@@ -37,20 +38,30 @@ class SearchNode:
         return self.value_sum / self.visit_count if self.visit_count else 0.0
 
 
-def expand_node(node, hidden_state, logits, actions):
-    node.hidden_state = hidden_state
-    priors = torch.softmax(logits[0, actions], dim=-1).cpu().tolist()
-    node.children = {
-        action: SearchNode(prior=prior) for action, prior in zip(actions, priors)
-    }
+def expand_nodes(nodes, hidden, logits, values, legal_actions=None):
+    """Expand a batch, transferring policies and values to the CPU together."""
+    if legal_actions is not None:
+        mask = torch.zeros(logits.shape, dtype=torch.bool)
+        for i, actions in enumerate(legal_actions):
+            mask[i, actions] = True
+        logits = logits.masked_fill(~mask.to(logits.device), -torch.inf)
+    predictions = torch.cat((logits.softmax(dim=-1), values.reshape(-1, 1)), dim=1).cpu().tolist()
+    for i, (node, prediction) in enumerate(zip(nodes, predictions)):
+        node.hidden_state = hidden[i:i + 1]
+        actions = range(82) if legal_actions is None else legal_actions[i]
+        node.children = {action: SearchNode(prior=prediction[action]) for action in actions}
+    return [prediction[-1] for prediction in predictions]
 
 
 def select_child(node, rng):
+    pb_c = math.log((node.visit_count + 19653) / 19652) + 1.25
+    parent_sqrt = math.sqrt(node.visit_count)
+
     def score(child):
-        exploration = math.log((node.visit_count + 19653) / 19652) + 1.25
-        exploration *= math.sqrt(node.visit_count) / (child.visit_count + 1)
+        exploration = pb_c * (parent_sqrt / (child.visit_count + 1))
         # The child's value belongs to the opponent; normalize to [0, 1].
-        value = (1 - child.value()) / 2 if child.visit_count else 0.0
+        # An unvisited move starts neutral (raw value 0), not as an assumed loss.
+        value = (1 - child.value()) / 2 if child.visit_count else 0.5
         return value + exploration * child.prior
 
     # Randomize ties rather than consistently favoring one board coordinate.
@@ -59,68 +70,107 @@ def select_child(node, rng):
     return max(children, key=lambda item: score(item[1]))
 
 
-@torch.no_grad()
-def search(networks, states, simulations, device, rng, explore=True):
-    """Mask real legal moves at the root; imagine deeper states using dynamics."""
-    if not states:
+@lru_cache(maxsize=None)
+def cached_action_planes(device):
+    """Keep the 82 read-only action planes on each inference device."""
+    return torch.stack([encode_action(action) for action in range(82)]).to(device)
+
+
+@torch.inference_mode()
+def batched_search(networks, histories, simulations, device, rngs, explore=True):
+    """Run independent trees, evaluating one leaf per tree in each GPU batch."""
+    if not histories or any(not states for states in histories):
         raise ValueError("states must contain a nonterminal root state")
-    if states[-1].is_terminal():
+    if any(states[-1].is_terminal() for states in histories):
         raise ValueError("Cannot search a terminal state")
     if simulations < 1:
         raise ValueError("simulations must be positive")
-    observation = encode_observations(states, len(states) - 1).unsqueeze(0).to(device)
-    hidden = networks["representation"](observation)
+    observations = torch.stack([
+        encode_observations(states, len(states) - 1) for states in histories
+    ]).to(device)
+    hidden = networks["representation"](observations)
+    action_planes = cached_action_planes(hidden.device)
     logits, value = networks["prediction"](hidden)
-    root = SearchNode(visit_count=1, value_sum=value.item())
-    expand_node(root, hidden, logits, states[-1].legal_actions())
+    roots = [SearchNode(visit_count=1) for _ in histories]
+    values = expand_nodes(roots, hidden, logits, value,
+                          [states[-1].legal_actions() for states in histories])
+    for root, value in zip(roots, values):
+        root.value_sum = value
     if explore:
-        add_exploration_noise(root, rng, alpha=0.13)
+        for root, rng in zip(roots, rngs):
+            add_exploration_noise(root, rng, alpha=0.13)
 
     for _ in range(simulations):
-        node = root
-        path = [node]
-        while node.children:
-            action, child = select_child(node, rng)
-            parent = node
-            node = child
-            path.append(node)
+        paths, parents, leaves, actions = [], [], [], []
+        for root, rng in zip(roots, rngs):
+            node = root
+            path = [node]
+            while node.children:
+                action, child = select_child(node, rng)
+                parent = node
+                node = child
+                path.append(node)
+            paths.append(path)
+            parents.append(parent.hidden_state)
+            leaves.append(node)
+            actions.append(action)
 
-        plane = encode_action(action).unsqueeze(0).to(device)
-        hidden = networks["dynamics"](parent.hidden_state, plane)
+        planes = action_planes[torch.tensor(actions, device=hidden.device)]
+        hidden = networks["dynamics"](torch.cat(parents), planes)
         logits, value = networks["prediction"](hidden)
-        expand_node(node, hidden, logits, list(range(82)))
+        values = expand_nodes(leaves, hidden, logits, value)
 
         # Alternate perspective at each ply. With no reward head, replay must
         # preserve the outcome in terminal/absorbing value targets as well.
-        value = value.item()
-        for node in reversed(path):
-            node.value_sum += value
-            node.visit_count += 1
-            value = -value
+        for path, value in zip(paths, values):
+            for node in reversed(path):
+                node.value_sum += value
+                node.visit_count += 1
+                value = -value
 
-    policy = torch.zeros(82)
-    for action, child in root.children.items():
-        policy[action] = child.visit_count / simulations
-    temperature = 1.0 if explore and len(states) - 1 < 30 else 0.0
-    action = select_action(root, temperature, rng)
-    return action, policy
+    results = []
+    for root, states, rng in zip(roots, histories, rngs):
+        policy = torch.zeros(82)
+        for action, child in root.children.items():
+            policy[action] = child.visit_count / simulations
+        temperature = 1.0 if explore and len(states) - 1 < 30 else 0.0
+        results.append((select_action(root, temperature, rng), policy))
+    return results
 
 
-@torch.no_grad()
-def play_game(networks, game, simulations, device, rng):
-    """Collect a complete self-play game using the current networks."""
+def search(networks, states, simulations, device, rng, explore=True):
+    """Single-game entry point used by evaluation."""
+    return batched_search(networks, [states], simulations, device, [rng], explore)[0]
+
+
+@torch.inference_mode()
+def play_games(networks, game, simulations, device, rng, num_games):
+    """Play a group with frozen weights, batching inference across active games."""
     networks.eval()
-    state = game.new_initial_state()
-    states, actions, policies = [state.clone()], [], []
+    histories = [GameHistory([game.new_initial_state()], [], [], []) for _ in range(num_games)]
+    rngs = [random.Random(rng.getrandbits(64)) for _ in histories]
+    active = list(range(num_games))
+    while active:
+        results = batched_search(
+            networks, [histories[i].states for i in active], simulations,
+            device, [rngs[i] for i in active],
+        )
+        for i, (action, policy) in zip(active, results):
+            history = histories[i]
+            state = history.states[-1].clone()
+            state.apply_action(action)
+            history.actions.append(action)
+            history.policies.append(policy)
+            history.states.append(state)
+        active = [i for i in active if not histories[i].states[-1].is_terminal()]
+    for history in histories:
+        history.returns = history.states[-1].returns()
+    return histories
 
-    while not state.is_terminal():
-        action, policy = search(networks, states, simulations, device, rng)
-        actions.append(action)
-        policies.append(policy)
-        state.apply_action(action)
-        states.append(state.clone())
 
-    return GameHistory(states, actions, policies, state.returns())
+def play_game(networks, game, simulations, device, rng):
+    """Collect one game using the same batched inference path."""
+    return play_games(networks, game, simulations, device, rng, 1)[0]
 
 
 def train_step(networks, optimizer, batch, device):
@@ -130,9 +180,9 @@ def train_step(networks, optimizer, batch, device):
     policy, value = networks["prediction"](hidden)
     policies, values = [policy], [value]
 
-    for actions in batch["actions"].unbind(dim=1):
-        planes = torch.stack([encode_action(action.item()) for action in actions]).to(device)
-        hidden = networks["dynamics"](hidden, planes)
+    action_planes = cached_action_planes(hidden.device)
+    for actions in batch["actions"].to(device).unbind(dim=1):
+        hidden = networks["dynamics"](hidden, action_planes[actions])
         policy, value = networks["prediction"](hidden)
         policies.append(policy)
         values.append(value)
@@ -201,7 +251,7 @@ def train(args):
         training_loss = checkpoint.get("training_loss")
         args.lr = optimizer.param_groups[0]["lr"]
 
-    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+    game = load_go_game(args.komi)
     buffer = ReplayBuffer(args.capacity, args.batch_size, args.unroll_steps)
     replay_game = None
     if checkpoint:
@@ -223,7 +273,7 @@ def train(args):
         "starting_replay_games": len(buffer),
         "replay_snapshot_game": replay_game,
         "warmup_games_this_run": warmup_games,
-        "game": {"name": "go", "board_size": 9, "komi": 7.5},
+        "game": {"name": "go", "board_size": 9, "komi": args.komi},
         "optimizer": {
             "name": "SGD",
             "learning_rate": optimizer.param_groups[0]["lr"],
@@ -231,10 +281,11 @@ def train(args):
             "weight_decay": 0,
         },
         "loss": {"l2_weight_decay": 1e-4, "hidden_state_gradient_scale": 0.5},
+        "training": {"updates_per_iteration": 1, "self_play_games": args.self_play_games},
         "search": {
             "pb_c_base": 19652,
             "pb_c_init": 1.25,
-            "dirichlet_alpha": 0.15,
+            "dirichlet_alpha": 0.13,
             "noise_fraction": 0.25,
             "sampling_moves": 30,
         },
@@ -249,47 +300,56 @@ def train(args):
     # Restored experience is already available for training, so skip warm-up.
     warmup_seconds = 0.0
     remaining_training_games = max(0, args.games - games_played)
-    for i in range(warmup_games):
+    for first_game in range(0, warmup_games, args.self_play_games):
         started = time.perf_counter()
-        history = play_game(networks, game, args.simulations, device, rng)
-        buffer.save_game(history)
+        count = min(args.self_play_games, warmup_games - first_game)
+        histories = play_games(networks, game, args.simulations, device, rng, count)
+        for history in histories:
+            buffer.save_game(history)
         elapsed = time.perf_counter() - started
         warmup_seconds += elapsed
         # Until updates begin, estimate the remaining run using generation time.
-        average_time = warmup_seconds / (i + 1)
-        remaining_games = warmup_games - i - 1 + remaining_training_games
+        completed = first_game + count
+        average_time = warmup_seconds / completed
+        remaining_games = warmup_games - completed + remaining_training_games
         eta = timedelta(seconds=round(average_time * remaining_games))
         total_time = timedelta(seconds=int(time.perf_counter() - run_started))
         print(
-            f"Warm-up {i + 1}/{warmup_games}: {len(history.actions)} moves, "
+            f"Warm-up games {first_game + 1}-{completed}/{warmup_games}: "
+            f"moves={[len(history.actions) for history in histories]}, "
             f"time={elapsed:.1f}s, total_time={total_time}, eta={eta}",
             flush=True,
         )
 
     training_seconds = 0.0
-    for completed_games, games_played in enumerate(range(games_played + 1, args.games + 1), start=1):
+    starting_game = games_played
+    while games_played < args.games:
         started = time.perf_counter()
-        history = play_game(networks, game, args.simulations, device, rng)
-        buffer.save_game(history)
-        losses = []
-        for _ in range(args.updates_per_game):
-            losses.append(train_step(networks, optimizer, buffer.sample_batch(), device))
-            training_steps += 1
+        previous_game = games_played
+        count = min(args.self_play_games, args.games - games_played)
+        histories = play_games(networks, game, args.simulations, device, rng, count)
+        for history in histories:
+            buffer.save_game(history)
+        games_played += count
 
-        training_loss = sum(losses) / len(losses)
+        # One large replay batch and one optimizer step per group of games.
+        training_loss = train_step(networks, optimizer, buffer.sample_batch(), device)
+        training_steps += 1
+
         elapsed = time.perf_counter() - started
         training_seconds += elapsed
-        average_time = training_seconds / completed_games
+        average_time = training_seconds / (games_played - starting_game)
         eta = timedelta(seconds=round(average_time * (args.games - games_played)))
         total_time = timedelta(seconds=int(time.perf_counter() - run_started))
         print(
-            f"Game {games_played}/{args.games}: moves={len(history.actions)}, "
-            f"returns={history.returns}, loss={training_loss:.4f}, "
+            f"Games {previous_game + 1}-{games_played}/{args.games}: "
+            f"moves={[len(history.actions) for history in histories]}, "
+            f"returns={[history.returns for history in histories]}, loss={training_loss:.4f}, "
             f"updates={training_steps}, buffer={len(buffer)}, "
             f"time={elapsed:.1f}s, total_time={total_time}, eta={eta}",
             flush=True,
         )
-        if args.checkpoint_every and games_played % args.checkpoint_every == 0:
+        if args.checkpoint_every and games_played // args.checkpoint_every > previous_game // args.checkpoint_every:
             path = save_checkpoint(
                 run_dir, networks, optimizer, games_played, training_steps, args,
                 training_loss, replay_buffer=buffer,
@@ -306,23 +366,26 @@ def train(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--games", type=int, default=1000, help="Total training games, excluding warm-up")
-    parser.add_argument("--warmup-games", type=int, default=25)
+    parser.add_argument("--warmup-games", type=int, default=64)
     parser.add_argument("--capacity", type=int, default=250)
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--updates-per-game", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=256, help="Replay segments per training update")
+    parser.add_argument("--self-play-games", type=int, default=8,
+                        help="Concurrent self-play games before each training update")
     parser.add_argument("--unroll-steps", type=int, default=5)
-    parser.add_argument("--simulations", type=int, default=64)
-    parser.add_argument("--blocks", type=int, default=8)
+    parser.add_argument("--simulations", type=int, default=256)
+    parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--channels", type=int, default=128)
     parser.add_argument("--lr", type=float, default=0.01)
+    parser.add_argument("--komi", type=float, default=DEFAULT_KOMI)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--checkpoints-dir", default="checkpoints", help="Parent directory for dated run folders")
-    parser.add_argument("--checkpoint-every", type=int, default=50, help="Save every N training games; 0 saves only at the end")
+    parser.add_argument("--checkpoint-every", type=int, default=50,
+                        help="Save after a group crosses each N-game interval; 0 saves only at the end")
     parser.add_argument("--resume", help="Restore a checkpoint and the latest replay snapshot from its run folder")
 
     args = parser.parse_args()
-    for name in ("capacity", "batch_size", "updates_per_game", "simulations", "channels"):
+    for name in ("capacity", "batch_size", "self_play_games", "simulations", "channels"):
         if getattr(args, name) < 1:
             parser.error(f"{name.replace('_', '-')} must be positive")
     for name in ("games", "warmup_games", "unroll_steps", "blocks", "checkpoint_every"):

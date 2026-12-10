@@ -5,8 +5,8 @@ Examples:
     python evaluate.py checkpoints/RUN --games-per-pair 20 --simulations 128
 
 A uniformly random legal-move player anchors the local rating scale at 0 Elo.
-Every checkpoint plays the random player and all other checkpoints. Compare
-tournaments using the same rules, openings, and search budget.
+Every checkpoint plays GNU Go at a fixed level, random, and every other
+checkpoint. Compare tournaments using the same rules, openings, and search budget.
 """
 
 import argparse
@@ -24,11 +24,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
-import pyspiel
 import torch
 import torch.nn.functional as F
 
 from models.muzero import DynamicsNetwork, PredictionNetwork, RepresentationNetwork
+from muzero.game import DEFAULT_KOMI, load_go_game
+from muzero.gnugo import GNUGoPlayer
 from train import search
 
 
@@ -54,6 +55,7 @@ def load_checkpoint(path, device):
         "training_games": checkpoint["games_played"],
         "training_steps": checkpoint["training_steps"],
         "training_loss": checkpoint.get("training_loss"),
+        "training_komi": config.get("komi", 7.5),
         "blocks": config["blocks"],
         "channels": config["channels"],
         "policy": "muzero_mcts",
@@ -61,19 +63,23 @@ def load_checkpoint(path, device):
     return networks, metadata
 
 
-def load_player(name, device):
-    if name == "random":
-        return None, {
-            "checkpoint": "random",
-            "sha256": None,
+def load_player(name, device, gnugo):
+    if name in ("random", "gnugo"):
+        return (None if name == "random" else gnugo), {
+            "checkpoint": name,
+            "sha256": None if name == "random" else gnugo.metadata["executable_sha256"],
             "training_games": None,
             "training_steps": None,
             "training_loss": None,
+            "training_komi": None,
             "blocks": None,
             "channels": None,
-            "policy": "uniform_legal_including_pass",
+            "policy": "uniform_legal_including_pass" if name == "random" else "gnugo_gtp",
+            "gnugo_level": gnugo.metadata["level"] if name == "gnugo" else None,
         }
-    return load_checkpoint(Path(name), device)
+    networks, metadata = load_checkpoint(Path(name), device)
+    metadata["gnugo_level"] = None
+    return networks, metadata
 
 
 def make_openings(game, count, opening_moves, seed):
@@ -97,24 +103,42 @@ def play_match(black, white, game, opening, simulations, device, seed):
     rng = random.Random(seed)
     random_rng = random.Random(seed)
     state = game.new_initial_state()
-    states, actions = [state.clone()], list(opening)
-    for action in opening:
+    states, actions = [state.clone()], []
+    players = [black, white]
+    engines = [player for player in players if isinstance(player, GNUGoPlayer)]
+    for engine in engines:
+        engine.reset(game, seed)
+
+    def apply_action(action, generated_by=None):
+        for engine in engines:
+            # GTP genmove already applied the engine's own move.
+            if engine is not generated_by:
+                engine.play(state, action)
         state.apply_action(action)
         states.append(state.clone())
+        actions.append(action)
 
-    players = [black, white]
+    for action in opening:
+        apply_action(action)
+
+    returns = None
     while not state.is_terminal():
         networks = players[state.current_player()]
         if networks is None:
             # No network or search: every legal move, including pass, is equally likely.
             action = random_rng.choice(state.legal_actions())
+        elif isinstance(networks, GNUGoPlayer):
+            action = networks.choose_action(state)
+            if action == "resign":
+                returns = [1.0, 1.0]
+                returns[state.current_player()] = -1.0
+                break
         else:
             action, _ = search(networks, states, simulations, device, rng, explore=False)
-        state.apply_action(action)
-        states.append(state.clone())
-        actions.append(action)
+        apply_action(action, generated_by=networks)
 
-    returns = state.returns()
+    resigned = returns is not None
+    returns = returns if resigned else state.returns()
     return {
         "seed": seed,
         "black_score": (returns[0] + 1) / 2,
@@ -122,6 +146,7 @@ def play_match(black, white, game, opening, simulations, device, seed):
         "returns": returns,
         "moves": len(actions),
         "actions": actions,
+        "resignation": resigned,
         "seconds": time.perf_counter() - started,
     }
 
@@ -187,7 +212,7 @@ def plot_elo(ratings, output, *, mock=False):
     """Plot checkpoints by training update count, keeping random as a baseline."""
     runs = {}
     for row in ratings:
-        if row["checkpoint"] != "random":
+        if row["training_steps"] is not None:
             run = str(Path(row["checkpoint"]).parent)
             runs.setdefault(run, []).append(row)
 
@@ -204,6 +229,10 @@ def plot_elo(ratings, output, *, mock=False):
                     linewidth=2, markersize=5, label=Path(run).name)
 
     ax.axhline(0, color="gray", linestyle="--", linewidth=1.2, label="Random policy (0 Elo)")
+    for row in ratings:
+        if row["checkpoint"] == "gnugo":
+            ax.axhline(row["elo"], color="tab:orange", linestyle=":",
+                       label=f"GNU Go (level {row['gnugo_level']})")
     fig.suptitle("MuZero Elo vs training steps", fontsize=16, fontweight="bold")
     ax.set_title("MOCK DATA — example only" if mock else "Error bars: approximate 95% rating intervals", fontsize=10)
     ax.set_xlabel("Training steps (optimizer updates)")
@@ -228,7 +257,7 @@ def evaluate(args):
     paths = list(dict.fromkeys(paths))
     if not paths:
         raise ValueError("Provide at least one checkpoint")
-    participants = ["random"] + [str(path) for path in paths]
+    participants = ["random", "gnugo"] + [str(path) for path in paths]
 
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
@@ -237,7 +266,8 @@ def evaluate(args):
     run_name = next(iter(run_names)) if len(run_names) == 1 else "comparison"
     output = Path(args.output_dir) / run_name / started_at.strftime("tournament_%Y-%m-%d_%H-%M-%S_%f")
     output.mkdir(parents=True)
-    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+    komi = getattr(args, "komi", DEFAULT_KOMI)
+    game = load_go_game(komi)
     openings = make_openings(game, args.games_per_pair // 2, args.opening_moves, args.seed)
     config = {
         "started_at": started_at.isoformat(),
@@ -247,7 +277,7 @@ def evaluate(args):
         "reference": "random",
         "reference_elo": 0,
         "random_policy": "uniform_legal_including_pass",
-        "game": {"board_size": 9, "komi": 7.5},
+        "game": {"engine": "OpenSpiel", "board_size": 9, "komi": komi},
         "root_noise": False,
         "temperature": 0,
         "elo_prior_sd": 400,
@@ -259,11 +289,17 @@ def evaluate(args):
 
     matches, metadata = [], {}
     total = len(participants) * (len(participants) - 1) // 2 * args.games_per_pair
-    with (output / "matches.jsonl").open("w", encoding="utf-8") as file:
+    with (
+        GNUGoPlayer(args.gnugo_executable, args.gnugo_level, output / "gnugo.log",
+                    timeout=args.gnugo_timeout) as gnugo,
+        (output / "matches.jsonl").open("w", encoding="utf-8") as file,
+    ):
+        (output / "gnugo.json").write_text(
+            json.dumps(gnugo.metadata, indent=2) + "\n", encoding="utf-8")
         for a, b in combinations(participants, 2):
             # Keep only this pair's networks on the device.
-            model_a, metadata[a] = load_player(a, device)
-            model_b, metadata[b] = load_player(b, device)
+            model_a, metadata[a] = load_player(a, device, gnugo)
+            model_b, metadata[b] = load_player(b, device, gnugo)
             (output / "checkpoints.json").write_text(
                 json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
             for opening_id, opening in enumerate(openings):
@@ -278,8 +314,8 @@ def evaluate(args):
                     matches.append(result)
                     file.write(json.dumps(result) + "\n")
                     file.flush()
-                    black_label = "random" if black == "random" else f"{Path(black).parent.name}/{Path(black).name}"
-                    white_label = "random" if white == "random" else f"{Path(white).parent.name}/{Path(white).name}"
+                    black_label = black if black in ("random", "gnugo") else f"{Path(black).parent.name}/{Path(black).name}"
+                    white_label = white if white in ("random", "gnugo") else f"{Path(white).parent.name}/{Path(white).name}"
                     print(
                         f"Match {len(matches)}/{total}: black={black_label}, "
                         f"white={white_label}, winner={result['winner']}, "
@@ -303,6 +339,7 @@ def evaluate(args):
 
 
 def main():
+    local_gnugo = Path(__file__).resolve().parent / "gnugo-3.8" / "gnugo.exe"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoints", nargs="+", help="Checkpoint files or folders containing game_*.pt")
     parser.add_argument("--games-per-pair", type=int, default=20, help="Even number, with colors swapped per opening")
@@ -310,7 +347,12 @@ def main():
     parser.add_argument("--opening-moves", type=int, default=4, help="Random legal opening moves, from 0 to 20")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--komi", type=float, default=DEFAULT_KOMI)
     parser.add_argument("--output-dir", default="evaluations")
+    parser.add_argument("--gnugo-executable", default=str(local_gnugo) if local_gnugo.is_file() else "gnugo",
+                        help="GNU Go executable (defaults to gnugo-3.8/gnugo.exe, then PATH)")
+    parser.add_argument("--gnugo-level", type=int, default=10, help="Fixed GNU Go level for every match (1 to 10)")
+    parser.add_argument("--gnugo-timeout", type=float, default=120, help="GTP response timeout in seconds")
     args = parser.parse_args()
     if args.games_per_pair < 2 or args.games_per_pair % 2:
         parser.error("games-per-pair must be a positive even number")
@@ -318,6 +360,10 @@ def main():
         parser.error("simulations must be positive")
     if not 0 <= args.opening_moves <= 20:
         parser.error("opening-moves must be between 0 and 20")
+    if not 1 <= args.gnugo_level <= 10:
+        parser.error("gnugo-level must be between 1 and 10")
+    if args.gnugo_timeout <= 0:
+        parser.error("gnugo-timeout must be positive")
     evaluate(args)
 
 

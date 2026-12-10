@@ -32,7 +32,8 @@ def ucb_score(parent, child, pb_c_init=1.25, pb_c_base=19652):
     """MuZero's PUCT formula, using known return bounds [-1, 1]."""
     pb_c = math.log((parent.visit_count + pb_c_base + 1) / pb_c_base) + pb_c_init
     pb_c *= math.sqrt(parent.visit_count) / (child.visit_count + 1)
-    value_score = (child.value() + 1) / 2 if child.visit_count else 0.0
+    # Raw value 0 maps to 0.5 on the normalized scale for unvisited moves.
+    value_score = (child.value() + 1) / 2 if child.visit_count else 0.5
     return value_score + pb_c * child.prior
 
 
@@ -157,13 +158,14 @@ def main():
     parser.add_argument("--simulations", type=int, default=100,
                         help="MCTS simulations per move")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--komi", type=float, default=7.0)
     args = parser.parse_args()
     if args.board_size < 2 or args.board_size > 19:
         parser.error("board-size must be between 2 and 19")
     if args.simulations < 1:
         parser.error("simulations must be positive")
 
-    game = pyspiel.load_game("go", {"board_size": args.board_size})
+    game = pyspiel.load_game("go", {"board_size": args.board_size, "komi": args.komi})
     state = game.new_initial_state()
     rng = random.Random(args.seed)
     print(state)
