@@ -150,8 +150,10 @@ def train_step(networks, optimizer, batch, device):
     return loss.item()
 
 
-def save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, args, training_loss=None):
-    """Save weights and the mean update loss from the most recent training game."""
+def save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, args, training_loss=None, *, replay_buffer=None):
+    """Archive model weights and replace this run's latest compact replay."""
+    if replay_buffer is not None:
+        replay_buffer.save(run_dir / "replay_latest.pt", games_played)
     path = run_dir / f"game_{games_played:06d}.pt"
     torch.save({
         "networks": networks.state_dict(),
@@ -199,6 +201,17 @@ def train(args):
         training_loss = checkpoint.get("training_loss")
         args.lr = optimizer.param_groups[0]["lr"]
 
+    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
+    buffer = ReplayBuffer(args.capacity, args.batch_size, args.unroll_steps)
+    replay_game = None
+    if checkpoint:
+        replay_path = Path(args.resume).parent / "replay_latest.pt"
+        if replay_path.exists():
+            replay_game = buffer.load(replay_path, game)
+        else:
+            print("No replay snapshot found; starting with an empty buffer.", flush=True)
+    warmup_games = 0 if len(buffer) else args.warmup_games
+
     # Include the time so separate runs on the same date have separate folders.
     run_dir = Path(args.checkpoints_dir) / started_at.strftime("muzero_%Y-%m-%d_%H-%M-%S_%f")
     run_dir.mkdir(parents=True)
@@ -207,6 +220,9 @@ def train(args):
         "parameters": vars(args),
         "starting_game": games_played,
         "starting_training_step": training_steps,
+        "starting_replay_games": len(buffer),
+        "replay_snapshot_game": replay_game,
+        "warmup_games_this_run": warmup_games,
         "game": {"name": "go", "board_size": 9, "komi": 7.5},
         "optimizer": {
             "name": "SGD",
@@ -225,15 +241,15 @@ def train(args):
     }
     (run_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
-    game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
-    buffer = ReplayBuffer(args.capacity, args.batch_size, args.unroll_steps)
     print(f"Device: {device}; starting at game {games_played}, update {training_steps}", flush=True)
     print(f"Run folder: {run_dir}", flush=True)
+    if replay_game is not None:
+        print(f"Restored {len(buffer)} replay games from the latest snapshot (game {replay_game}).", flush=True)
 
-    # Replay is kept in memory, so resume also collects fresh warm-up games.
+    # Restored experience is already available for training, so skip warm-up.
     warmup_seconds = 0.0
     remaining_training_games = max(0, args.games - games_played)
-    for i in range(args.warmup_games):
+    for i in range(warmup_games):
         started = time.perf_counter()
         history = play_game(networks, game, args.simulations, device, rng)
         buffer.save_game(history)
@@ -241,11 +257,11 @@ def train(args):
         warmup_seconds += elapsed
         # Until updates begin, estimate the remaining run using generation time.
         average_time = warmup_seconds / (i + 1)
-        remaining_games = args.warmup_games - i - 1 + remaining_training_games
+        remaining_games = warmup_games - i - 1 + remaining_training_games
         eta = timedelta(seconds=round(average_time * remaining_games))
         total_time = timedelta(seconds=int(time.perf_counter() - run_started))
         print(
-            f"Warm-up {i + 1}/{args.warmup_games}: {len(history.actions)} moves, "
+            f"Warm-up {i + 1}/{warmup_games}: {len(history.actions)} moves, "
             f"time={elapsed:.1f}s, total_time={total_time}, eta={eta}",
             flush=True,
         )
@@ -274,30 +290,36 @@ def train(args):
             flush=True,
         )
         if args.checkpoint_every and games_played % args.checkpoint_every == 0:
-            path = save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, args, training_loss)
+            path = save_checkpoint(
+                run_dir, networks, optimizer, games_played, training_steps, args,
+                training_loss, replay_buffer=buffer,
+            )
             print(f"Saved checkpoint to {path}", flush=True)
 
-    path = save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, args, training_loss)
+    path = save_checkpoint(
+        run_dir, networks, optimizer, games_played, training_steps, args,
+        training_loss, replay_buffer=buffer,
+    )
     print(f"Saved checkpoint to {path}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--games", type=int, default=1000, help="Total training games, excluding warm-up")
-    parser.add_argument("--warmup-games", type=int, default=0)
-    parser.add_argument("--capacity", type=int, default=300)
+    parser.add_argument("--warmup-games", type=int, default=25)
+    parser.add_argument("--capacity", type=int, default=250)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--updates-per-game", type=int, default=10)
+    parser.add_argument("--updates-per-game", type=int, default=1)
     parser.add_argument("--unroll-steps", type=int, default=5)
     parser.add_argument("--simulations", type=int, default=64)
-    parser.add_argument("--blocks", type=int, default=4)
-    parser.add_argument("--channels", type=int, default=64)
+    parser.add_argument("--blocks", type=int, default=8)
+    parser.add_argument("--channels", type=int, default=128)
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--checkpoints-dir", default="checkpoints", help="Parent directory for dated run folders")
     parser.add_argument("--checkpoint-every", type=int, default=50, help="Save every N training games; 0 saves only at the end")
-    parser.add_argument("--resume", help="Restore weights, optimizer, and counters; replay starts empty")
+    parser.add_argument("--resume", help="Restore a checkpoint and the latest replay snapshot from its run folder")
 
     args = parser.parse_args()
     for name in ("capacity", "batch_size", "updates_per_game", "simulations", "channels"):

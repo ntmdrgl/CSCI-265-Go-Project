@@ -3,6 +3,7 @@
 import random
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 
@@ -48,6 +49,43 @@ class ReplayBuffer:
     def sample_game(self):
         """Choose a game uniformly, with replacement across batch samples."""
         return random.choice(self.games)
+
+    def save(self, path, games_played):
+        """Save compact game data, replacing the previous snapshot when ready."""
+        path = Path(path)
+        snapshot = {
+            "games_played": games_played,
+            "games": [
+                {
+                    "actions": game.actions,
+                    "policies": torch.stack(game.policies),
+                    "returns": game.returns,
+                }
+                for game in self.games
+            ],
+        }
+        temporary = path.with_suffix(".tmp")
+        torch.save(snapshot, temporary)
+        temporary.replace(path)
+
+    def load(self, path, game):
+        """Rebuild states using the same game rules, retaining the newest games.
+
+        The current buffer's capacity, batch size, and unroll length are kept.
+        Return the training game number associated with the saved snapshot.
+        """
+        snapshot = torch.load(path, map_location="cpu", weights_only=True)
+        self.games.clear()
+        for saved in snapshot["games"][-self.games.maxlen:]:
+            state = game.new_initial_state()
+            states = [state.clone()]
+            for action in saved["actions"]:
+                state.apply_action(action)
+                states.append(state.clone())
+            self.games.append(GameHistory(
+                states, saved["actions"], list(saved["policies"].unbind()), saved["returns"]
+            ))
+        return snapshot["games_played"]
 
     def sample_position(self, game):
         """Choose a nonterminal position uniformly within the game."""
