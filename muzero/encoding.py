@@ -1,12 +1,12 @@
-import pyspiel
-import torch
-import random
-
 """ 
 Gives implementations for encode_board, encode_turn, encode_observations, and
 encode_action. This takes open_spiel API and converts to torch tensors in MuZero
 format for use in future models.
 """
+
+import pyspiel
+import torch
+import random
 
 def encode_board(state):
     """Return float32 (2, 9, 9) stone planes: Black, then White.
