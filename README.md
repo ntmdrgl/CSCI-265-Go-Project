@@ -79,11 +79,16 @@ GNU Go runs on the CPU and needs no model download or GPU setup. Use the
 following command from the project folder:
 
 ```powershell
-python evaluate.py checkpoints/muzero_YOUR_RUN --games-per-pair 20 --simulations 64
+python evaluate.py checkpoints/muzero_YOUR_RUN/game_001000.pt --games-per-pair 10 --simulations 256
 ```
 
-Passing a training-run folder includes every `game_*.pt` checkpoint, random,
-and GNU Go in one round-robin tournament. Every pair plays shared openings
+Pass the **last checkpoint file to evaluate**. The evaluator selects five
+evenly spaced entries in game-number order from that run, including the first
+checkpoint and the specified last checkpoint. Later checkpoints are excluded;
+if fewer than five exist, all available checkpoints through that file are used.
+Spacing is by checkpoint index. The selected files are printed and saved in
+`config.json`. These checkpoints, random, and GNU Go form one round-robin
+tournament. Every pair plays shared openings
 with colors swapped. Random is fixed at **0 Elo**; GNU Go and the checkpoints
 receive estimated ratings relative to random. GNU Go's fixed playing level is
 a repeatable opponent, not a fixed numerical Elo.
@@ -99,6 +104,26 @@ Results go into `evaluations/<run-name>/tournament_<date>/`: `matches.jsonl`,
 graph of Elo versus training steps. `gnugo.json` records the engine version,
 executable hash, rules, and level; `gnugo.log` captures engine diagnostics.
 The graph shows both random and GNU Go as reference lines.
+
+Every Elo figure also has an `elo_vs_training_steps.json` file beside it.
+It preserves numeric ratings, confidence limits, training steps, checkpoint
+metadata, baseline information, axis definitions, and whether the data is mock.
+Keep this file to redraw the figure with different visuals without rerunning
+matches or loading model weights. The existing `matches.jsonl`, `ratings.csv`,
+and tournament configuration remain available for deeper analysis or refitting Elo.
+For example, after editing `plot_elo` to change its styling:
+
+```python
+import json
+from pathlib import Path
+from evaluate import plot_elo
+
+folder = Path("evaluations/YOUR_RUN/YOUR_TOURNAMENT")
+data = json.loads((folder / "elo_vs_training_steps.json").read_text())
+destination = folder / "restyled"
+destination.mkdir(exist_ok=True)
+plot_elo(data["ratings"], destination, mock=data["mock"])
+```
 
 OpenSpiel remains the referee and scores completed games. GNU Go uses area
 scoring and simple ko, with the same board size and komi. OpenSpiel's

@@ -18,6 +18,7 @@ import torch
 
 from mcts.mcts import add_exploration_noise, select_action
 from models.muzero import DynamicsNetwork, PredictionNetwork, RepresentationNetwork
+from muzero.diagnostics import write_diagnostics
 from muzero.encoding import encode_action, encode_observations
 from muzero.game import DEFAULT_KOMI, load_go_game
 from muzero.loss import muzero_loss, scale_gradient
@@ -205,6 +206,7 @@ def save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, 
     if replay_buffer is not None:
         replay_buffer.save(run_dir / "replay_latest.pt", games_played)
     path = run_dir / f"game_{games_played:06d}.pt"
+    new_checkpoint = not path.exists()
     torch.save({
         "networks": networks.state_dict(),
         "optimizer": optimizer.state_dict(),
@@ -213,6 +215,10 @@ def save_checkpoint(run_dir, networks, optimizer, games_played, training_steps, 
         "training_loss": training_loss,
         "config": vars(args),
     }, path)
+    if replay_buffer is not None and new_checkpoint:
+        write_diagnostics(run_dir, networks, replay_buffer, next(networks.parameters()).device,
+                          games_played, training_steps,
+                          samples=getattr(args, "diagnostic_samples", 32), seed=args.seed)
     return path
 
 
@@ -321,6 +327,8 @@ def train(args):
             flush=True,
         )
 
+    write_diagnostics(run_dir, networks, buffer, device, games_played, training_steps,
+                      samples=args.diagnostic_samples, seed=args.seed)
     training_seconds = 0.0
     starting_game = games_played
     while games_played < args.games:
@@ -383,12 +391,14 @@ def main():
     parser.add_argument("--checkpoint-every", type=int, default=50,
                         help="Save after a group crosses each N-game interval; 0 saves only at the end")
     parser.add_argument("--resume", help="Restore a checkpoint and the latest replay snapshot from its run folder")
+    parser.add_argument("--diagnostic-samples", type=int, default=32,
+                        help="Replay roots per diagnostic report, plus six fixed probes; 0 disables")
 
     args = parser.parse_args()
     for name in ("capacity", "batch_size", "self_play_games", "simulations", "channels"):
         if getattr(args, name) < 1:
             parser.error(f"{name.replace('_', '-')} must be positive")
-    for name in ("games", "warmup_games", "unroll_steps", "blocks", "checkpoint_every"):
+    for name in ("games", "warmup_games", "unroll_steps", "blocks", "checkpoint_every", "diagnostic_samples"):
         if getattr(args, name) < 0:
             parser.error(f"{name.replace('_', '-')} must be nonnegative")
     train(args)

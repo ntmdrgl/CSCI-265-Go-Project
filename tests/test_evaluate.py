@@ -15,7 +15,7 @@ from unittest.mock import patch
 import torch
 import pyspiel
 
-from evaluate import estimate_elo, evaluate, play_match
+from evaluate import estimate_elo, evaluate, play_match, plot_elo, select_checkpoints
 from models.muzero import DynamicsNetwork, PredictionNetwork, RepresentationNetwork
 from test_gnugo import fake_gnugo
 
@@ -44,6 +44,25 @@ class EloTests(unittest.TestCase):
 
 
 class TournamentTests(unittest.TestCase):
+    def test_selects_five_evenly_spaced_checkpoints_up_to_endpoint(self):
+        with tempfile.TemporaryDirectory(dir=".venv", prefix="selection-test-") as folder:
+            root = Path(folder).resolve()
+            self.assertTrue(root.is_relative_to(Path.cwd().resolve()))
+            for game in range(50, 1501, 50):
+                (root / f"game_{game:06d}.pt").touch()
+            (root / "game_latest.pt").touch()
+            (root / "replay_latest.pt").touch()
+            selected = select_checkpoints(root / "game_001000.pt")
+            self.assertEqual([int(path.stem[5:]) for path in selected],
+                             [50, 300, 550, 750, 1000])
+            self.assertEqual(len(set(selected)), 5)
+            self.assertEqual(len(select_checkpoints(root / "game_000250.pt")), 5)
+            self.assertEqual(len(select_checkpoints(root / "game_000150.pt")), 3)
+            self.assertEqual(select_checkpoints(root / "game_000050.pt"), [root / "game_000050.pt"])
+            for invalid in (root, root / "game_009999.pt", root / "game_latest.pt"):
+                with self.assertRaisesRegex(ValueError, "last checkpoint file"):
+                    select_checkpoints(invalid)
+
     def test_random_player_uses_uniform_legal_moves_without_search(self):
         game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.5})
         with patch("evaluate.search", side_effect=AssertionError("Random player used MCTS")):
@@ -86,7 +105,7 @@ class TournamentTests(unittest.TestCase):
                 }, checkpoints / f"game_{games:06d}.pt")
 
             args = argparse.Namespace(
-                checkpoints=[str(checkpoints)], games_per_pair=4, simulations=2,
+                last_checkpoint=str(checkpoints / "game_000200.pt"), games_per_pair=4, simulations=2,
                 opening_moves=4, seed=7, device="cpu", output_dir=str(root / "results"),
                 komi=7.0, gnugo_executable=sys.executable, gnugo_level=10, gnugo_timeout=10,
             )
@@ -106,6 +125,23 @@ class TournamentTests(unittest.TestCase):
             self.assertIn("Random policy (0 Elo)", svg)
             with (output / "ratings.csv").open(newline="") as file:
                 ratings = list(csv.DictReader(file))
+            plot_data = json.loads((output / "elo_vs_training_steps.json").read_text())
+            self.assertEqual(plot_data["reference"], {"checkpoint": "random", "elo": 0})
+            self.assertEqual(plot_data["x_field"], "training_steps")
+            self.assertFalse(plot_data["mock"])
+            self.assertEqual(len(plot_data["ratings"]), len(ratings))
+            for saved, csv_row in zip(plot_data["ratings"], ratings):
+                self.assertEqual(saved["checkpoint"], csv_row["checkpoint"])
+                for key in ("elo", "elo_low", "elo_high"):
+                    self.assertEqual(saved[key], float(csv_row[key]))
+                self.assertEqual(saved["training_steps"], int(csv_row["training_steps"]) if csv_row["training_steps"] else None)
+            # Replot from JSON alone, without loading a checkpoint or engine.
+            replotted = output / "replotted"
+            replotted.mkdir()
+            with patch("torch.load", side_effect=AssertionError("Replot loaded a checkpoint")):
+                plot_elo(plot_data["ratings"], replotted, mock=plot_data["mock"])
+            self.assertTrue((replotted / "elo_vs_training_steps.png").is_file())
+            self.assertIn("GNU Go (level 10)", (replotted / "elo_vs_training_steps.svg").read_text())
             self.assertEqual(len(matches), 40)
             self.assertEqual(len(ratings), 5)
             for first, second in zip(matches[::2], matches[1::2]):
@@ -151,7 +187,7 @@ class TournamentTests(unittest.TestCase):
             self.assertIn("set_random_seed 8", commands)
 
             # A single checkpoint still plays both references in both colors.
-            args.checkpoints = [str(checkpoints / "game_000050.pt")]
+            args.last_checkpoint = str(checkpoints / "game_000050.pt")
             args.games_per_pair = 2
             with contextlib.redirect_stdout(io.StringIO()):
                 single_output = evaluate(args)

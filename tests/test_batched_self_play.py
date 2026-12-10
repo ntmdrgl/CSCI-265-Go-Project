@@ -112,6 +112,9 @@ class BatchedSelfPlayTests(unittest.TestCase):
             self.assertEqual(len(torch.load(first_run / "replay_latest.pt", weights_only=True)["games"]), 28)
             self.assertIn("Games 17-19/19", log.getvalue())
             self.assertIn("eta=", log.getvalue())
+            reports = [json.loads(line) for line in (first_run / "diagnostics.jsonl").read_text().splitlines()]
+            self.assertEqual([report["games_played"] for report in reports], [0, 16, 19])
+            self.assertEqual([report["training_steps"] for report in reports], [0, 2, 3])
 
             with contextlib.redirect_stdout(io.StringIO()), patch("train.play_games", side_effect=generate) as play:
                 with patch.object(sys, "argv", ["train.py", *common, "--games", "21", "--warmup-games", "9",

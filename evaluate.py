@@ -1,17 +1,17 @@
 """Compare frozen 9x9 Go checkpoints in a color-balanced Elo tournament.
 
 Examples:
-    python evaluate.py checkpoints/RUN/game_000050.pt checkpoints/RUN/game_001000.pt
-    python evaluate.py checkpoints/RUN --games-per-pair 20 --simulations 128
+    python evaluate.py checkpoints/RUN/game_001000.pt --games-per-pair 20 --simulations 128
 
 A uniformly random legal-move player anchors the local rating scale at 0 Elo.
-Every checkpoint plays GNU Go at a fixed level, random, and every other
-checkpoint. Compare tournaments using the same rules, openings, and search budget.
+Up to five evenly spaced checkpoints, ending at the supplied file, play GNU Go,
+random, and each other. Compare tournaments using the same rules, openings,
+and search budget.
 """
 
 import argparse
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 from itertools import combinations
 import json
@@ -209,7 +209,21 @@ def estimate_elo(checkpoints, matches, prior_elo_sd=400):
 
 
 def plot_elo(ratings, output, *, mock=False):
-    """Plot checkpoints by training update count, keeping random as a baseline."""
+    """Save the complete plot data alongside the PNG/SVG for future restyling."""
+    plot_data = {
+        "format_version": 1,
+        "mock": mock,
+        "x_field": "training_steps",
+        "x_label": "Training steps (optimizer updates)",
+        "y_field": "elo",
+        "y_label": "Estimated Elo relative to random",
+        "interval_fields": ["elo_low", "elo_high"],
+        "interval_description": "Approximate 95% Laplace rating intervals; games treated as independent",
+        "reference": {"checkpoint": "random", "elo": 0},
+        "ratings": ratings,
+    }
+    (output / "elo_vs_training_steps.json").write_text(
+        json.dumps(plot_data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     runs = {}
     for row in ratings:
         if row["training_steps"] is not None:
@@ -235,8 +249,8 @@ def plot_elo(ratings, output, *, mock=False):
                        label=f"GNU Go (level {row['gnugo_level']})")
     fig.suptitle("MuZero Elo vs training steps", fontsize=16, fontweight="bold")
     ax.set_title("MOCK DATA — example only" if mock else "Error bars: approximate 95% rating intervals", fontsize=10)
-    ax.set_xlabel("Training steps (optimizer updates)")
-    ax.set_ylabel("Estimated Elo relative to random")
+    ax.set_xlabel(plot_data["x_label"])
+    ax.set_ylabel(plot_data["y_label"])
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.ticklabel_format(axis="x", style="plain", useOffset=False)
     ax.grid(axis="y", alpha=0.2)
@@ -249,14 +263,27 @@ def plot_elo(ratings, output, *, mock=False):
     return path
 
 
+def select_checkpoints(last_checkpoint):
+    """Take up to five evenly spaced entries, including both ends, in game order."""
+    last = Path(last_checkpoint).resolve()
+    if (not last.is_file() or not last.name.startswith("game_") or last.suffix != ".pt"
+            or not last.stem.removeprefix("game_").isdigit()):
+        raise ValueError("Provide the last checkpoint file to evaluate: RUN/game_XXXXXX.pt")
+    last_game = int(last.stem.removeprefix("game_"))
+    paths = sorted(
+        (path for path in last.parent.glob("game_*.pt")
+         if path.is_file() and path.stem.removeprefix("game_").isdigit()
+         and int(path.stem.removeprefix("game_")) <= last_game),
+        key=lambda path: int(path.stem.removeprefix("game_")),
+    )
+    if len(paths) <= 5:
+        return paths
+    return [paths[round(i * (len(paths) - 1) / 4)] for i in range(5)]
+
+
 def evaluate(args):
-    paths = []
-    for name in args.checkpoints:
-        path = Path(name).resolve()
-        paths.extend(sorted(path.glob("game_*.pt")) if path.is_dir() else [path])
-    paths = list(dict.fromkeys(paths))
-    if not paths:
-        raise ValueError("Provide at least one checkpoint")
+    run_started = time.perf_counter()
+    paths = select_checkpoints(args.last_checkpoint)
     participants = ["random", "gnugo"] + [str(path) for path in paths]
 
     torch.manual_seed(args.seed)
@@ -286,8 +313,10 @@ def evaluate(args):
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     (output / "openings.json").write_text(json.dumps(openings, indent=2) + "\n", encoding="utf-8")
     print(f"Results folder: {output}", flush=True)
+    print(f"Selected {len(paths)} checkpoints: {', '.join(path.name for path in paths)}", flush=True)
 
     matches, metadata = [], {}
+    match_seconds = 0.0
     total = len(participants) * (len(participants) - 1) // 2 * args.games_per_pair
     with (
         GNUGoPlayer(args.gnugo_executable, args.gnugo_level, output / "gnugo.log",
@@ -312,6 +341,10 @@ def evaluate(args):
                         device, args.seed + opening_id)
                     result.update(black=black, white=white, opening_id=opening_id)
                     matches.append(result)
+                    match_seconds += result["seconds"]
+                    average_time = match_seconds / len(matches)
+                    eta = timedelta(seconds=round(average_time * (total - len(matches))))
+                    total_time = timedelta(seconds=int(time.perf_counter() - run_started))
                     file.write(json.dumps(result) + "\n")
                     file.flush()
                     black_label = black if black in ("random", "gnugo") else f"{Path(black).parent.name}/{Path(black).name}"
@@ -319,7 +352,8 @@ def evaluate(args):
                     print(
                         f"Match {len(matches)}/{total}: black={black_label}, "
                         f"white={white_label}, winner={result['winner']}, "
-                        f"moves={result['moves']}, time={result['seconds']:.1f}s",
+                        f"moves={result['moves']}, time={result['seconds']:.1f}s, "
+                        f"total_time={total_time}, eta={eta}",
                         flush=True,
                     )
             del model_a, model_b, black_model, white_model
@@ -341,9 +375,9 @@ def evaluate(args):
 def main():
     local_gnugo = Path(__file__).resolve().parent / "gnugo-3.8" / "gnugo.exe"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkpoints", nargs="+", help="Checkpoint files or folders containing game_*.pt")
-    parser.add_argument("--games-per-pair", type=int, default=20, help="Even number, with colors swapped per opening")
-    parser.add_argument("--simulations", type=int, default=128)
+    parser.add_argument("last_checkpoint", help="Last checkpoint file; select up to 5 evenly spaced files from its run")
+    parser.add_argument("--games-per-pair", type=int, default=10, help="Even number, with colors swapped per opening")
+    parser.add_argument("--simulations", type=int, default=256)
     parser.add_argument("--opening-moves", type=int, default=4, help="Random legal opening moves, from 0 to 20")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
