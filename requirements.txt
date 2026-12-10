@@ -1,2 +1,5 @@
 # Go environment
 open_spiel
+
+# Evaluation graphs
+matplotlib

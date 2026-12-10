@@ -231,19 +231,27 @@ def train(args):
     print(f"Run folder: {run_dir}", flush=True)
 
     # Replay is kept in memory, so resume also collects fresh warm-up games.
+    warmup_seconds = 0.0
+    remaining_training_games = max(0, args.games - games_played)
     for i in range(args.warmup_games):
         started = time.perf_counter()
         history = play_game(networks, game, args.simulations, device, rng)
         buffer.save_game(history)
         elapsed = time.perf_counter() - started
+        warmup_seconds += elapsed
+        # Until updates begin, estimate the remaining run using generation time.
+        average_time = warmup_seconds / (i + 1)
+        remaining_games = args.warmup_games - i - 1 + remaining_training_games
+        eta = timedelta(seconds=round(average_time * remaining_games))
         total_time = timedelta(seconds=int(time.perf_counter() - run_started))
         print(
             f"Warm-up {i + 1}/{args.warmup_games}: {len(history.actions)} moves, "
-            f"time={elapsed:.1f}s, total_time={total_time}",
+            f"time={elapsed:.1f}s, total_time={total_time}, eta={eta}",
             flush=True,
         )
 
-    for games_played in range(games_played + 1, args.games + 1):
+    training_seconds = 0.0
+    for completed_games, games_played in enumerate(range(games_played + 1, args.games + 1), start=1):
         started = time.perf_counter()
         history = play_game(networks, game, args.simulations, device, rng)
         buffer.save_game(history)
@@ -254,12 +262,15 @@ def train(args):
 
         training_loss = sum(losses) / len(losses)
         elapsed = time.perf_counter() - started
+        training_seconds += elapsed
+        average_time = training_seconds / completed_games
+        eta = timedelta(seconds=round(average_time * (args.games - games_played)))
         total_time = timedelta(seconds=int(time.perf_counter() - run_started))
         print(
             f"Game {games_played}/{args.games}: moves={len(history.actions)}, "
             f"returns={history.returns}, loss={training_loss:.4f}, "
             f"updates={training_steps}, buffer={len(buffer)}, "
-            f"time={elapsed:.1f}s, total_time={total_time}",
+            f"time={elapsed:.1f}s, total_time={total_time}, eta={eta}",
             flush=True,
         )
         if args.checkpoint_every and games_played % args.checkpoint_every == 0:
@@ -273,12 +284,12 @@ def train(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--games", type=int, default=1000, help="Total training games, excluding warm-up")
-    parser.add_argument("--warmup-games", type=int, default=20)
-    parser.add_argument("--capacity", type=int, default=5000)
+    parser.add_argument("--warmup-games", type=int, default=0)
+    parser.add_argument("--capacity", type=int, default=300)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--updates-per-game", type=int, default=5)
+    parser.add_argument("--updates-per-game", type=int, default=10)
     parser.add_argument("--unroll-steps", type=int, default=5)
-    parser.add_argument("--simulations", type=int, default=128)
+    parser.add_argument("--simulations", type=int, default=64)
     parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--lr", type=float, default=0.01)
