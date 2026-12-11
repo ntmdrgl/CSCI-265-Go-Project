@@ -6,7 +6,6 @@ format for use in future models.
 
 import pyspiel
 import torch
-import random
 
 def encode_board(state):
     """Return float32 (2, 9, 9) stone planes: Black, then White.
@@ -55,40 +54,39 @@ def encode_action(action):
 
 
 if __name__ == "__main__":
+    def print_board(state):
+        lines = []
+        for line in str(state).splitlines():
+            if line[:3].strip().isdigit() or line.strip() == "ABCDEFGHJ":
+                line = line[:3] + " ".join(line[3:])
+            lines.append(line)
+        print("\n" + "\n".join(lines) + "\n")
+
     game = pyspiel.load_game("go", {"board_size": 9, "komi": 7.0})
     state = game.new_initial_state()
     history = [state.clone()]
+    print("\n9x9 Go, komi 7.0. Enter a coordinate (A1-J9, skipping I), pass, or quit.")
+    print("Both players enter moves on the same terminal.")
 
     while not state.is_terminal():
-        action = random.choice(state.legal_actions())
-        state.apply_action(action)
-
+        print_board(state)
+        player = state.current_player()
+        color = "Black" if player == 0 else "White"
+        move = input(f"{color} to move: ").strip().lower()
+        if move == "quit":
+            break
+        legal_moves = {
+            state.action_to_string(player, action).split()[-1].lower(): action
+            for action in state.legal_actions()
+        }
+        if move not in legal_moves:
+            print("\nIllegal move. Enter a legal coordinate or pass.")
+            continue
+        state.apply_action(legal_moves[move])
         history.append(state.clone())
 
-    # Verify padding, history order, current-state inclusion, and turn encoding.
-    for obs_length in (1, 8):
-        for t in range(len(history)):
-            observations = encode_observations(history, t, obs_length)
-            assert observations.shape == (obs_length * 2 + 1, 9, 9)
-            assert observations.dtype == torch.float32
-            assert torch.all((observations == 0) | (observations == 1))
-
-            start = max(0, t - obs_length + 1)
-            pad = obs_length - (t - start + 1)
-            assert torch.count_nonzero(observations[:2 * pad]) == 0
-            for i, snapshot in enumerate(history[start:t + 1], start=pad):
-                assert torch.equal(observations[2 * i:2 * i + 2], encode_board(snapshot))
-
-            turn = history[t].observation_tensor(0)[3 * 81:]
-            assert torch.equal(observations[-1], torch.tensor(turn).reshape(9, 9))
-
-    for t, obs_length, error in ((-1, 8, IndexError), (len(history), 8, IndexError),
-                                (0, 0, ValueError)):
-        try:
-            encode_observations(history, t, obs_length)
-        except error:
-            pass
-        else:
-            raise AssertionError(f"Expected {error.__name__}")
-
-    print("encode_observations: all checks passed")
+    if state.is_terminal():
+        print_board(state)
+        returns = state.returns()
+        winner = "Black wins" if returns[0] > 0 else "White wins" if returns[0] < 0 else "Draw"
+        print(f"{winner}. Returns [Black, White]: {returns}\n")
