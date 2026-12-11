@@ -56,8 +56,6 @@ an of **431 Elo**.
 
 Download [GNU GO 3.8](https://www.gnu.org/software/gnugo/download.html) and place gnugo-3.8 folder inside of the repository.
 
-Evaluate checkpoints directly:
-
 ```powershell
 python evaluate.py checkpoints/RUN_DIR --checkpoint-interval 500 --games-per-pair 10
 ```

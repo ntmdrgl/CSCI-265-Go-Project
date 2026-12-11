@@ -1,0 +1,22 @@
+{
+  "figure": "effect of parent and child visit counts on PUCT",
+  "effects": {
+    "Np": "holding other inputs fixed, increasing parent visits raises the exploration bonus",
+    "Na": "holding other inputs fixed, increasing child visits reduces the exploration bonus",
+    "scope": "Np always refers to the immediate parent",
+    "exploitation": "Child Q is the opponent value: Q decreases raise V; Q increases lower V"
+  },
+  "initial_values": {
+    "Np": 1,
+    "Na": 0,
+    "Q": 0,
+    "V": 0.5,
+    "c": 1.2501017651713477
+  },
+  "simplified_formula": "PUCT(a) approximately 0.5 + 1.25 * P(a)",
+  "source": "train.py: search_score",
+  "formula": "PUCT(a) = V(a) + c(Np) * P(a) * sqrt(Np) / (Na+1)",
+  "V": "(1-Q(a))/2 for visited children; 0.5 for unvisited children",
+  "c": "ln((Np+19653)/19652)+1.25",
+  "layout": "format.pptx slide 1: full-width figure below title"
+}
