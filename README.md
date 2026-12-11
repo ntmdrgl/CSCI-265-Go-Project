@@ -51,10 +51,13 @@ python train.py --games 5000 --blocks 8 --channels 256
 
 ### Model evaluation
 
-Evaluation is elo tournament against 5 checkpoints in a run, a random policy, and GNU Go 3.8.
+Evaluation rates checkpoints against random at **0 Elo** and GNU Go 3.8 at
+an of **431 Elo**. 
 
 Download [GNU GO 3.8](https://www.gnu.org/software/gnugo/download.html) and place gnugo-3.8 folder inside of the repository.
 
+Evaluate checkpoints directly:
+
 ```powershell
-python evaluate.py checkpoints/RUN/game_005000.pt --games-per-pair 10
+python evaluate.py checkpoints/RUN_DIR --checkpoint-interval 500 --games-per-pair 10
 ```

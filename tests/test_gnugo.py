@@ -42,12 +42,12 @@ for line in sys.stdin:
             game = pyspiel.load_game("go", {"board_size": 9, "komi": komi})
             state = game.new_initial_state()
             generated = 0
-        elif command in ("genmove", "play"):
+        elif command in ("kgs-genmove_cleanup", "play"):
             color = "B" if state.current_player() == 0 else "W"
             assert words[1].upper() == color, "out-of-turn move"
             legal = {state.action_to_string(state.current_player(), a).split()[-1].upper(): a
                      for a in state.legal_actions()}
-            if command == "genmove":
+            if command == "kgs-genmove_cleanup":
                 action = min(legal.values()) if generated == 0 else 81
                 generated += 1
                 response = state.action_to_string(state.current_player(), action).split()[-1]
@@ -137,7 +137,9 @@ class GNUGoTests(unittest.TestCase):
             self.assertIn("komi 7.0", commands)
             self.assertIn("boardsize 9", commands)
             self.assertIn("set_random_seed 7", commands)
-            self.assertIn("genmove B", commands)
+            self.assertIn("kgs-genmove_cleanup B", commands)
+            self.assertFalse(any(command.startswith("genmove ") for command in commands))
+            self.assertEqual(engine.metadata["move_command"], "kgs-genmove_cleanup")
             self.assertIn("play W j1", commands)
 
 

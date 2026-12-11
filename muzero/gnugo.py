@@ -8,6 +8,9 @@ import subprocess
 import threading
 
 
+GNUGO_MOVE_COMMAND = "kgs-genmove_cleanup"
+
+
 class GNUGoPlayer:
     def __init__(self, executable, level, log_path, timeout=120):
         executable = shutil.which(str(executable))
@@ -34,6 +37,7 @@ class GNUGoPlayer:
                 "executable": str(Path(executable).resolve()),
                 "executable_sha256": digest,
                 "command": command,
+                "move_command": GNUGO_MOVE_COMMAND,
                 "level": level,
                 "rules": {"scoring": "AREA", "ko": "SIMPLE", "suicide": False},
                 "seed": "Reset to match seed before each game",
@@ -77,9 +81,9 @@ class GNUGoPlayer:
         self.command(f"set_random_seed {seed}")
 
     def choose_action(self, state):
-        """Generate and apply a move inside GNU Go; caller applies it to OpenSpiel."""
+        """Play through dead-stone cleanup before passing; also updates GNU Go."""
         color = "B" if state.current_player() == 0 else "W"
-        vertex = self.command(f"genmove {color}").upper()
+        vertex = self.command(f"{GNUGO_MOVE_COMMAND} {color}").upper()
         if vertex == "RESIGN":
             return "resign"
         legal = {
