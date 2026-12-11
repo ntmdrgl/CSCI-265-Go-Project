@@ -55,20 +55,18 @@ def expand_nodes(nodes, hidden, logits, values, legal_actions=None):
 
 
 def select_child(node, rng):
-    pb_c = math.log((node.visit_count + 19653) / 19652) + 1.25
-    parent_sqrt = math.sqrt(node.visit_count)
-
-    def score(child):
-        exploration = pb_c * (parent_sqrt / (child.visit_count + 1))
-        # The child's value belongs to the opponent; normalize to [0, 1].
-        # An unvisited move starts neutral (raw value 0), not as an assumed loss.
-        value = (1 - child.value()) / 2 if child.visit_count else 0.5
-        return value + exploration * child.prior
-
     # Randomize ties rather than consistently favoring one board coordinate.
     children = list(node.children.items())
     rng.shuffle(children)
-    return max(children, key=lambda item: score(item[1]))
+    return max(children, key=lambda item: search_score(node, item[1]))
+
+
+def search_score(parent, child):
+    """PUCT from the parent's perspective, also used by search visualization."""
+    pb_c = math.log((parent.visit_count + 19653) / 19652) + 1.25
+    value = (1 - child.value()) / 2 if child.visit_count else 0.5
+    exploration = pb_c * (math.sqrt(parent.visit_count) / (child.visit_count + 1))
+    return value + exploration * child.prior
 
 
 @lru_cache(maxsize=None)
@@ -78,8 +76,15 @@ def cached_action_planes(device):
 
 
 @torch.inference_mode()
-def batched_search(networks, histories, simulations, device, rngs, explore=True):
-    """Run independent trees, evaluating one leaf per tree in each GPU batch."""
+def batched_search(networks, histories, simulations, device, rngs, explore=True, *,
+                   on_initialization=None, on_selection=None, on_iteration=None):
+    """Run independent trees, evaluating one leaf per tree in each GPU batch.
+
+    Optional synchronous observers receive the batch index first, followed by
+    (root, value, pre-noise priors), (parent, action, child), or
+    (iteration, root, path, leaf value). Iterations are reported after backup.
+    Observers must not mutate the tree or consume its random stream.
+    """
     if not histories or any(not states for states in histories):
         raise ValueError("states must contain a nonterminal root state")
     if any(states[-1].is_terminal() for states in histories):
@@ -97,17 +102,23 @@ def batched_search(networks, histories, simulations, device, rngs, explore=True)
                           [states[-1].legal_actions() for states in histories])
     for root, value in zip(roots, values):
         root.value_sum = value
+    priors = [{a: c.prior for a, c in root.children.items()} for root in roots] if on_initialization else None
     if explore:
         for root, rng in zip(roots, rngs):
             add_exploration_noise(root, rng, alpha=0.13)
+    if on_initialization:
+        for i, (root, value) in enumerate(zip(roots, values)):
+            on_initialization(i, root, value, priors[i])
 
-    for _ in range(simulations):
+    for iteration in range(1, simulations + 1):
         paths, parents, leaves, actions = [], [], [], []
-        for root, rng in zip(roots, rngs):
+        for i, (root, rng) in enumerate(zip(roots, rngs)):
             node = root
             path = [node]
             while node.children:
                 action, child = select_child(node, rng)
+                if on_selection:
+                    on_selection(i, node, action, child)
                 parent = node
                 node = child
                 path.append(node)
@@ -128,6 +139,9 @@ def batched_search(networks, histories, simulations, device, rngs, explore=True)
                 node.value_sum += value
                 node.visit_count += 1
                 value = -value
+        if on_iteration:
+            for i, (root, path, value) in enumerate(zip(roots, paths, values)):
+                on_iteration(i, iteration, root, path, value)
 
     results = []
     for root, states, rng in zip(roots, histories, rngs):
@@ -139,9 +153,9 @@ def batched_search(networks, histories, simulations, device, rngs, explore=True)
     return results
 
 
-def search(networks, states, simulations, device, rng, explore=True):
+def search(networks, states, simulations, device, rng, explore=True, **observers):
     """Single-game entry point used by evaluation."""
-    return batched_search(networks, [states], simulations, device, [rng], explore)[0]
+    return batched_search(networks, [states], simulations, device, [rng], explore, **observers)[0]
 
 
 @torch.inference_mode()

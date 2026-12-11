@@ -1,0 +1,31 @@
+{
+  "source": "C:\\Github\\CSCI-265-Go-Project\\mcts\\mcts_selfplay.svg",
+  "provenance": "9 x 9 Go | 3 played moves | 256 simulations per move; first 4 shown MuZero | muzero_2026-12-10_15-05-47_839311/game_002800.pt | komi 7 ",
+  "selected": "C3",
+  "initial_root_value": 0.0228573,
+  "leaf_value": -0.190156,
+  "root_after": {
+    "N": 2,
+    "W": 0.2130133,
+    "Q": 0.10650665
+  },
+  "puct": {
+    "C3": {
+      "before": 0.750695831297207,
+      "after": 0.7723539371329186
+    },
+    "B3": {
+      "before": 0.6649565424163317,
+      "after": 0.733293274098308
+    },
+    "G5": {
+      "before": 0.6603547316227444,
+      "after": 0.7267850659903365
+    }
+  },
+  "square_puct_ranges": {
+    "root_unvisited": "0.500\u20130.733",
+    "new_replies": "0.501\u20130.855"
+  },
+  "precision": "Network values and reply PUCT range extracted from rounded SVG statistics"
+}

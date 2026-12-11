@@ -68,6 +68,54 @@ cumulative time, and ETA. Checkpoints save at the group boundary after crossing
 `--checkpoint-every` games and at completion, using the actual game count in
 the filename. Resume restores the game/update counts and compact replay.
 
+### Visualize MuZero self-play
+
+```powershell
+python -m mcts.mcts_selfplay --moves 3 --simulations 800 --iterations 4
+```
+
+This finds the unique `game_002800.pt` under `checkpoints/` and writes
+`mcts/mcts_selfplay.svg`. You can also pass a checkpoint explicitly:
+
+```powershell
+python mcts/mcts_selfplay.py checkpoints/YOUR_RUN/game_002800.pt --moves 3 --output mcts/mcts_selfplay.svg
+```
+
+The SVG uses the layout of `mcts/mcts_visualize.py`: each row shows initialization,
+the first requested search iterations, and the move actually played using all
+simulations. It displays network priors before/after root noise, leaf values,
+selected paths, PUCT scores, visits, and final move probabilities. Both colors
+use the frozen checkpoint with training self-play noise and temperature.
+Each move also includes three policy histograms with probability on the vertical
+axis: the legal-masked prediction network policy, that policy after root noise,
+and the MCTS visit distribution after all simulations (before temperature). Charts share the same
+action order and axis limits, include pass, and highlight the played move in
+orange. Hover over bars for exact probabilities. All three use a log probability
+scale automatically when positive probabilities span more than 100 times;
+zero-probability and illegal actions have no bar.
+Below each tree, one PUCT histogram shows the root's legal candidate moves
+sorted by score, with only the selected move labeled and highlighted in orange.
+Scores are captured before that iteration's
+backup, and hovering a bar shows the move and exact score. The initialization
+tree shows the first selection's scores and chosen move as well.
+`--moves` limits the actual moves played; it defaults to one.
+Use `--start-move 20 --moves 3` to play the first 19 moves without rendering,
+then visualize moves 20 through 22. Move numbers start at 1. Earlier moves use
+the same checkpoint, simulation budget, and random stream, preserving the
+self-play trajectory for a given seed. If the game ends before the requested
+move, the script reports an error without replacing the SVG.
+Use `--device cpu`, `--seed`, or `--komi` to override the device, random seed,
+or checkpoint training komi. The checkpoint is not updated.
+
+MuZero searches hidden states with learned dynamics, masking legality only at
+the root. Search boards show the legal prefix of the selected action sequence,
+and flag continuations that OpenSpiel cannot replay. Node values belong to the
+player to move at that node; backup alternates signs. These are neural value
+predictions rather than the random rollouts used by `mcts/mcts_visualize.py`.
+Run that visualizer with `python -m mcts.mcts_visualize`; its default output
+is `mcts/mcts_visualize.svg`. Both scripts save beside their source files
+unless `--output` is supplied.
+
 ### Checkpoint evaluation with GNU Go
 
 Training and evaluation default to **9x9 with 7.0 komi**. Override this with
