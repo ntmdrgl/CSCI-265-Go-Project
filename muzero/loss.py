@@ -1,6 +1,4 @@
-"""
-MuZero's board-game loss function.
-"""
+"""MuZero's board-game loss function."""
 
 import torch.nn.functional as F
 
