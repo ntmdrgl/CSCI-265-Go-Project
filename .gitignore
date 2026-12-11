@@ -10,3 +10,6 @@ evaluations/
 
 # local GNU Go installation
 gnugo-3.8/
+
+tests/
+docs/

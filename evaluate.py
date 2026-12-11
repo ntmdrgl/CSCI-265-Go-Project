@@ -248,12 +248,12 @@ def estimate_elo(checkpoints, matches, prior_elo_sd=400, fixed_ratings=None):
 def plot_elo(ratings, output, *, mock=False):
     """Save the complete plot data alongside the PNG/SVG for future restyling."""
     plot_data = {
-        "format_version": 1,
+        "format_version": 2,
         "mock": mock,
-        "x_field": "training_steps",
-        "x_label": "Training steps (optimizer updates)",
+        "x_field": "training_games",
+        "x_label": "Training games",
         "y_field": "elo",
-        "y_label": "Estimated Elo relative to random",
+        "y_label": "Elo",
         "interval_fields": ["elo_low", "elo_high"],
         "interval_description": "Approximate 95% Laplace intervals conditional on fixed reference ratings",
         "reference": {"checkpoint": "random", "elo": 0},
@@ -261,32 +261,32 @@ def plot_elo(ratings, output, *, mock=False):
                           if row.get("rating_fixed", row["checkpoint"] == "random")},
         "ratings": ratings,
     }
-    (output / "elo_vs_training_steps.json").write_text(
+    (output / "elo_vs_training_games.json").write_text(
         json.dumps(plot_data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     runs = {}
     for row in ratings:
-        if row["training_steps"] is not None:
+        if row["training_games"] is not None:
             run = str(Path(row["checkpoint"]).parent)
             runs.setdefault(run, []).append(row)
 
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
     for run, rows in runs.items():
-        rows = sorted(rows, key=lambda row: row["training_steps"])
-        steps = [row["training_steps"] for row in rows]
+        rows = sorted(rows, key=lambda row: row["training_games"])
+        steps = [row["training_games"] for row in rows]
         elo = [row["elo"] for row in rows]
         errors = [
             [row["elo"] - row["elo_low"] for row in rows],
             [row["elo_high"] - row["elo"] for row in rows],
         ]
         ax.errorbar(steps, elo, yerr=errors, fmt="o-", capsize=4,
-                    linewidth=2, markersize=5, label=Path(run).name)
+                    linewidth=2, markersize=5, label="MuZero")
 
-    ax.axhline(0, color="gray", linestyle="--", linewidth=1.2, label="Random policy (0 Elo)")
+    ax.axhline(0, color="gray", linestyle="--", linewidth=1.2, label="Random policy")
     for row in ratings:
         if row["checkpoint"] == "gnugo":
             ax.axhline(row["elo"], color="tab:orange", linestyle=":",
                        label=f"GNU Go (level {row['gnugo_level']})")
-    fig.suptitle("MuZero Elo vs training steps", fontsize=16, fontweight="bold")
+    fig.suptitle("MuZero Elo vs training games", fontsize=16, fontweight="bold")
     ax.set_title("MOCK DATA — example only" if mock else "Error bars: approximate 95% rating intervals", fontsize=10)
     ax.set_xlabel(plot_data["x_label"])
     ax.set_ylabel(plot_data["y_label"])
@@ -295,7 +295,7 @@ def plot_elo(ratings, output, *, mock=False):
     ax.grid(axis="y", alpha=0.2)
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(frameon=False, fontsize=9)
-    path = output / "elo_vs_training_steps.png"
+    path = output / "elo_vs_training_games.png"
     fig.savefig(path, dpi=160)
     fig.savefig(path.with_suffix(".svg"))
     plt.close(fig)

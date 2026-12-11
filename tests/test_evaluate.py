@@ -187,15 +187,15 @@ class TournamentTests(unittest.TestCase):
             config = json.loads((output / "config.json").read_text())
             self.assertEqual(output.parent.name, checkpoints.name)
             self.assertEqual(config["run"], checkpoints.name)
-            self.assertTrue((output / "elo_vs_training_steps.png").read_bytes().startswith(b"\x89PNG"))
-            svg = (output / "elo_vs_training_steps.svg").read_text(encoding="utf-8")
-            self.assertIn("Training steps (optimizer updates)", svg)
-            self.assertIn("Random policy (0 Elo)", svg)
+            self.assertTrue((output / "elo_vs_training_games.png").read_bytes().startswith(b"\x89PNG"))
+            svg = (output / "elo_vs_training_games.svg").read_text(encoding="utf-8")
+            self.assertIn("Training games", svg)
+            self.assertIn("Random policy", svg)
             with (output / "ratings.csv").open(newline="") as file:
                 ratings = list(csv.DictReader(file))
-            plot_data = json.loads((output / "elo_vs_training_steps.json").read_text())
+            plot_data = json.loads((output / "elo_vs_training_games.json").read_text())
             self.assertEqual(plot_data["reference"], {"checkpoint": "random", "elo": 0})
-            self.assertEqual(plot_data["x_field"], "training_steps")
+            self.assertEqual(plot_data["x_field"], "training_games")
             self.assertFalse(plot_data["mock"])
             self.assertEqual(len(plot_data["ratings"]), len(ratings))
             for saved, csv_row in zip(plot_data["ratings"], ratings):
@@ -208,8 +208,8 @@ class TournamentTests(unittest.TestCase):
             replotted.mkdir()
             with patch("torch.load", side_effect=AssertionError("Replot loaded a checkpoint")):
                 plot_elo(plot_data["ratings"], replotted, mock=plot_data["mock"])
-            self.assertTrue((replotted / "elo_vs_training_steps.png").is_file())
-            self.assertIn("GNU Go (level 10)", (replotted / "elo_vs_training_steps.svg").read_text())
+            self.assertTrue((replotted / "elo_vs_training_games.png").is_file())
+            self.assertIn("GNU Go (level 10)", (replotted / "elo_vs_training_games.svg").read_text())
             self.assertEqual(len(matches), 40)
             self.assertEqual(len(ratings), 4)
             for first, second in zip(matches[::2], matches[1::2]):
