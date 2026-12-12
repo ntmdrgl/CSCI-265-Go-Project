@@ -1,16 +1,8 @@
 # CSCI-265-Go-Project
 
-
 *This repository is built and tested with python 3.12*
 
-### 1. Clone and enter the project
-
-```bash
-git https://github.com/ntmdrgl/CSCI-265-Go-Project
-cd CSCI-265-Go-Project
-```
-
-### 2. Create and activate a virtual environment
+### 1. Create and activate a virtual environment
 
 **Windows (PS):**
 ```powershell
@@ -34,7 +26,7 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
-### 3. Install requirements
+### 2. Install requirements
 
 *Must be done in this order, as some packages may depend on torch.*
 
@@ -42,6 +34,10 @@ source .venv/bin/activate
 pip install -r requirements-torch.txt
 pip install -r requirements.txt
 ```
+
+### Neural Network Architectures
+
+A detailed description of MuZero's neural network architecture can be found in `models/muzero.py`.
 
 ### Model training
 
